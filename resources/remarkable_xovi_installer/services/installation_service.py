@@ -1009,6 +1009,7 @@ echo "XOVI hashtable rebuild completed successfully!"'''
             
             # Step 2: Upload archive to device
             tripletap_file = self.config.get_downloads_directory() / tripletap_filename
+            self._log_output("Uploading tripletap archive to device")
             if not self.network_service.upload_file(tripletap_file, f'/home/root/{tripletap_filename}'):
                 self._log_output("Failed to upload tripletap archive")
                 return False
@@ -1017,23 +1018,12 @@ echo "XOVI hashtable rebuild completed successfully!"'''
             self._log_output("Extracting tripletap archive...")
             result = self.network_service.execute_command(f"""
                 cd /home/root
-                mkdir -p xovi-tripletap
-                unzip -q {tripletap_filename}
-                
-                # Move files from extracted directory to installation directory
-                if [ -d "xovi-tripletap-main" ]; then
-                    SOURCE_DIR="xovi-tripletap-main"
-                else
-                    # Fallback in case directory name is different
-                    SOURCE_DIR=$(find . -maxdepth 1 -name "*tripletap*" -type d | head -1)
-                fi
-                
-                if [ -n "$SOURCE_DIR" ] && [ -d "$SOURCE_DIR" ]; then
-                    cp "$SOURCE_DIR"/* xovi-tripletap/ 2>/dev/null || true
-                    rm -rf "$SOURCE_DIR"
+                unzip -q {tripletap_filename} -d xovi-tripletap
+
+                if [ -n "xovi-tripletap" ] && [ -d "xovi-tripletap" ]; then
                     echo "Files extracted successfully"
                 else
-                    echo "Error: Could not find extracted directory"
+                    echo "Error: Could not extract directory"
                     exit 1
                 fi
             """)
