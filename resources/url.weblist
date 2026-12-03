@@ -10,17 +10,17 @@ https://python.org
 https://facebook.github.io/watchman/
 
 # ARM32 Architecture URLs
-https://github.com/asivery/rm-xovi-extensions/releases/download/v16-14112025/extensions-arm32-testing.zip
-https://github.com/asivery/rm-appload/releases/download/v0.4.1/appload-arm32.zip
-https://github.com/asivery/xovi/releases/download/v0.3.1/xovi-arm32.so
-https://github.com/koreader/koreader/releases/download/v2025.10/koreader-remarkable-v2025.10.zip
-https://github.com/rmitchellscott/xovi-tripletap/archive/refs/tags/v0.3.0.zip
+# XOVI is installed from the upstream bundle (xovi.so, start/stock scripts,
+# qt-resource-rebuilder). Tested on a Paper Pro with OS 3.29.1.0.
+https://github.com/asivery/rm-xovi-extensions/releases/download/pre-v20-08092026/xovi-arm32.tar.gz
+https://github.com/asivery/rm-appload/releases/download/v0.6.0/appload-arm32.tar.gz
+https://github.com/koreader/koreader/releases/download/v2026.07.1/koreader-remarkable-v2026.07.1.zip
+https://github.com/rmitchellscott/xovi-tripletap/archive/refs/tags/v1.1.1.zip
 
 # AARCH64 Architecture URLs
-https://github.com/asivery/rm-xovi-extensions/releases/download/v16-14112025/extensions-aarch64.zip
-https://github.com/asivery/rm-appload/releases/download/v0.4.1/appload-aarch64.zip
-https://github.com/asivery/xovi/releases/download/v0.3.1/xovi-aarch64.so
-https://github.com/koreader/koreader/releases/download/v2025.10/koreader-remarkable-aarch64-v2025.10.zip
+https://github.com/asivery/rm-xovi-extensions/releases/download/pre-v20-08092026/xovi-aarch64.tar.gz
+https://github.com/asivery/rm-appload/releases/download/v0.6.0/appload-aarch64.tar.gz
+https://github.com/koreader/koreader/releases/download/v2026.07.1/koreader-remarkable-aarch64-v2026.07.1.zip
 
 # API URLs (with placeholder format)
 https://api.github.com/repos/{github_repo}/releases/latest

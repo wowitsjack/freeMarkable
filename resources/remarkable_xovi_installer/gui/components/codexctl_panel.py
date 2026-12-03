@@ -9,6 +9,7 @@ progress tracking for firmware operations.
 import tkinter as tk
 from typing import Optional, Callable, Dict, Any, List
 import customtkinter as ctk
+from ..window_utils import setup_dialog
 import threading
 import sys
 from datetime import datetime
@@ -453,7 +454,7 @@ class CodexCtlPanel(ctk.CTkFrame):
                 self.current_firmware_label.configure(text="Unknown", text_color="gray")
             error_msg = self.current_status.get("error", "Status unavailable") if self.current_status else "Not checked"
             if hasattr(self, 'firmware_details_label') and self.firmware_details_label:
-                self.firmware_details_label.configure(text=f"Status: {error_msg}", text_color="orange")
+                self.firmware_details_label.configure(text=f"Status: {error_msg}", text_color=("#b35900", "#ffa94d"))
             return
         
         # Extract firmware info
@@ -624,18 +625,7 @@ class CodexCtlPanel(ctk.CTkFrame):
         # Create confirmation dialog
         dialog = ctk.CTkToplevel(self)
         dialog.title("Confirm Operation")
-        dialog.geometry("400x200")
-        dialog.resizable(False, False)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (400 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (200 // 2)
-        dialog.geometry(f"400x200+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self)
-        dialog.grab_set()
+        setup_dialog(dialog, self, 400, 200, resizable=False)
         
         result = [False]  # Mutable container for result
         
@@ -646,7 +636,7 @@ class CodexCtlPanel(ctk.CTkFrame):
             content_frame,
             text="⚠️ Confirm Firmware Operation",
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         )
         title_label.pack(pady=(0, 10))
         
@@ -724,10 +714,10 @@ class CodexCtlPanel(ctk.CTkFrame):
         # Update progress display
         if success:
             self.progress_bar.set(1.0)
-            self.progress_details_label.configure(text="Operation completed successfully", text_color="green")
+            self.progress_details_label.configure(text="Operation completed successfully", text_color=("#1e7e34", "#5cd65c"))
             self._update_status(f"{operation_name} completed successfully")
         else:
-            self.progress_details_label.configure(text="Operation failed", text_color="red")
+            self.progress_details_label.configure(text="Operation failed", text_color=("#c0392b", "#ff6b6b"))
             self._update_status(f"{operation_name} failed")
         
         # Refresh data after successful operation
@@ -1001,7 +991,7 @@ class CodexCtlPanel(ctk.CTkFrame):
             disabled_frame,
             text="🔒 CodexCtl Panel Disabled",
             font=ctk.CTkFont(size=18, weight="bold"),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         ).grid(row=0, column=0, pady=(20, 10))
         
         # Disabled message
@@ -1047,7 +1037,7 @@ class CodexCtlPanel(ctk.CTkFrame):
             error_frame,
             text="⚠️ Python Version Incompatibility",
             font=ctk.CTkFont(size=18, weight="bold"),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         ).grid(row=0, column=0, pady=(20, 10))
         
         # Current version info
@@ -1063,7 +1053,7 @@ class CodexCtlPanel(ctk.CTkFrame):
             error_frame,
             text="Required Python Version: 3.12+",
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="red"
+            text_color=("#c0392b", "#ff6b6b")
         ).grid(row=2, column=0, pady=5)
         
         # Error message

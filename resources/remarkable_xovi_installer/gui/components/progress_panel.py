@@ -347,7 +347,7 @@ class ProgressPanel(ctk.CTkFrame):
         else:
             self.logger.warning("No cancel callback configured")
         
-        self.operation_status_label.configure(text="Cancelling...", text_color="orange")
+        self.operation_status_label.configure(text="Cancelling...", text_color=("#b35900", "#ffa94d"))
         self.cancel_button.configure(state="disabled", text="Cancelling...")
     
     def _update_time_display(self) -> None:
@@ -387,7 +387,7 @@ class ProgressPanel(ctk.CTkFrame):
         self.current_step_start_time = datetime.now()
         
         # Update UI
-        self.operation_status_label.configure(text=f"Running: {operation_name}", text_color="orange")
+        self.operation_status_label.configure(text=f"Running: {operation_name}", text_color=("#b35900", "#ffa94d"))
         self.cancel_button.configure(state="normal", text="Cancel Operation")
         self.start_time_label.configure(text=f"Start Time: {self.operation_start_time.strftime('%H:%M:%S')}")
         
@@ -411,13 +411,13 @@ class ProgressPanel(ctk.CTkFrame):
         self.is_operation_running = False
         
         if success:
-            self.operation_status_label.configure(text="✓ Completed", text_color="green")
+            self.operation_status_label.configure(text="✓ Completed", text_color=("#1e7e34", "#5cd65c"))
             self.overall_progress_bar.set(1.0)
             self.overall_progress_label.configure(text="100% - Operation completed successfully")
             if message:
                 self.step_label.configure(text=message)
         else:
-            self.operation_status_label.configure(text="✗ Failed", text_color="red")
+            self.operation_status_label.configure(text="✗ Failed", text_color=("#c0392b", "#ff6b6b"))
             if message:
                 self.step_label.configure(text=f"Error: {message}")
         

@@ -216,7 +216,7 @@ class MenuPanel(ctk.CTkScrollableFrame):
             title_frame,
             text="Device Required",
             font=ctk.CTkFont(size=9),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         )
         self.menu_status_label.grid(row=0, column=1, sticky="e")
         
@@ -375,12 +375,12 @@ class MenuPanel(ctk.CTkScrollableFrame):
         if is_connected:
             self.menu_status_label.configure(
                 text="✓ Device Connected", 
-                text_color="green"
+                text_color=("#1e7e34", "#5cd65c")
             )
         else:
             self.menu_status_label.configure(
                 text="⚠ Device Required", 
-                text_color="orange"
+                text_color=("#b35900", "#ffa94d")
             )
         
         # Update button states

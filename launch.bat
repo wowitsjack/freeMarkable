@@ -1,68 +1,88 @@
 @echo off
-REM freeMarkable (Windows)
-REM Easy launcher script for freeMarkable
+setlocal
+REM freeMarkable launcher (Windows)
+REM
+REM Runs the app from a virtual environment in .venv next to this script, so
+REM its packages do not touch your Python installation. Dependencies are
+REM reinstalled only when requirements.txt changes.
 
 title freeMarkable
-
-echo ======================================================
-echo                freeMarkable
-echo ======================================================
-echo.
-echo Starting freeMarkable...
+echo freeMarkable
 echo.
 
-REM Get the directory where this batch file is located
-set DIR=%~dp0
-set RESOURCES_DIR=%DIR%resources
+set "DIR=%~dp0"
+set "RESOURCES_DIR=%DIR%resources"
+set "VENV_DIR=%DIR%.venv"
+set "VENV_PY=%DIR%.venv\Scripts\python.exe"
+set "REQUIREMENTS=%DIR%resources\requirements.txt"
+set "STAMP=%DIR%.venv\requirements.installed"
+set "VERSION_CHECK=import sys; sys.exit(sys.version_info < (3, 8))"
 
-REM Remove trailing backslash if present
-if %RESOURCES_DIR:~-1%==\ set RESOURCES_DIR=%RESOURCES_DIR:~0,-1%
+if not exist "%RESOURCES_DIR%\main.py" goto :no_main
 
-REM Check if Python is available
-python --version >nul 2>&1
-if %ERRORLEVEL% neq 0 (
-    echo ERROR: Python is not installed or not in PATH
-    echo Please install Python and try again.
-    echo.
-    pause
-    exit /b 1
-)
+REM Find Python 3.8+: the py launcher first, then python on PATH.
+set "PY="
+py -3 -c "%VERSION_CHECK%" >nul 2>&1 && set "PY=py -3"
+if defined PY goto :have_python
+python -c "%VERSION_CHECK%" >nul 2>&1 && set "PY=python"
+if defined PY goto :have_python
+echo ERROR: Python 3.8 or newer was not found.
+echo Install it from https://www.python.org/downloads/ and tick
+echo "Add python.exe to PATH" in the installer.
+goto :fail
 
-REM Check if resources directory exists
-if not exist "%RESOURCES_DIR%" (
-    echo ERROR: Resources directory not found at %RESOURCES_DIR%
-    echo Please make sure the resources folder is in the same directory as this launcher script.
-    echo.
-    pause
-    exit /b 1
-)
+:have_python
+%PY% -c "import tkinter" >nul 2>&1
+if errorlevel 1 goto :no_tk
 
-REM Check if main.py exists in resources
-if not exist "%RESOURCES_DIR%\main.py" (
-    echo ERROR: main.py not found in resources directory
-    echo Please make sure all application files are in the resources folder.
-    echo.
-    pause
-    exit /b 1
-)
+REM Create the virtual environment, or recreate it if Python was upgraded or moved.
+if not exist "%VENV_PY%" goto :make_venv
+"%VENV_PY%" -c "import tkinter" >nul 2>&1 && goto :have_venv
+echo The virtual environment in %VENV_DIR% no longer works; recreating it...
+rmdir /s /q "%VENV_DIR%"
+:make_venv
+echo Creating virtual environment in %VENV_DIR%...
+%PY% -m venv "%VENV_DIR%"
+if errorlevel 1 goto :fail
+:have_venv
 
-REM Install requirements if needed
-if exist "%RESOURCES_DIR%\requirements.txt" (
-    echo Installing Python dependencies...
-    python -m pip install -r "%RESOURCES_DIR%\requirements.txt" 
-    echo.
-)
+REM Install dependencies when requirements.txt changed since the last install.
+if not exist "%STAMP%" goto :install_deps
+fc /b "%REQUIREMENTS%" "%STAMP%" >nul 2>&1
+if not errorlevel 1 goto :run
+:install_deps
+echo Installing Python dependencies...
+"%VENV_PY%" -m pip install --upgrade pip >nul
+"%VENV_PY%" -m pip install -r "%REQUIREMENTS%"
+if errorlevel 1 goto :deps_failed
+copy /y "%REQUIREMENTS%" "%STAMP%" >nul
+echo.
 
-REM Change to resources directory and run the Python application
+:run
 cd /d "%RESOURCES_DIR%"
-python main.py
+"%VENV_PY%" main.py %*
+set "STATUS=%ERRORLEVEL%"
+if "%STATUS%"=="0" exit /b 0
+echo.
+echo freeMarkable exited with an error (code %STATUS%).
+pause
+exit /b %STATUS%
 
-REM Check exit status
-if %ERRORLEVEL% equ 0 (
-    echo.
-    echo Application closed successfully.
-) else (
-    echo.
-    echo Application exited with an error (Exit Code: %ERRORLEVEL%^).
-    pause
-)
+:no_main
+echo ERROR: %RESOURCES_DIR%\main.py not found.
+echo Keep the resources folder next to this launcher.
+goto :fail
+
+:no_tk
+echo ERROR: this Python has no Tk support (tkinter).
+echo Run the Python installer again, choose Modify and tick "tcl/tk and IDLE".
+goto :fail
+
+:deps_failed
+echo ERROR: could not install the dependencies.
+goto :fail
+
+:fail
+echo.
+pause
+exit /b 1

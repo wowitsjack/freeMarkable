@@ -10,6 +10,7 @@ import tkinter as tk
 from typing import Optional, Callable
 import customtkinter as ctk
 from remarkable_xovi_installer.utils.logger import get_logger
+from ..window_utils import setup_dialog, apply_display_scaling, configure_root, APP_CLASS_NAME
 
 
 class PreflightDialog:
@@ -43,16 +44,11 @@ class PreflightDialog:
         try:
             self._create_dialog()
             self._setup_ui()
-            self._center_dialog()
             
-            # Make dialog modal and always on top
             if self.dialog:
-                if self.parent:
-                    self.dialog.transient(self.parent)
-                self.dialog.grab_set()
-                self.dialog.focus()
-                self.dialog.lift()  # Bring to front
-                self.dialog.attributes('-topmost', True)
+                # Modal only over a parent; standalone it is the only window anyway
+                setup_dialog(self.dialog, self.parent, 600, 600,
+                             modal=self.parent is not None, resizable=True)
                 
                 # Prevent closing with X button
                 self.dialog.protocol("WM_DELETE_WINDOW", self._on_close_attempt)
@@ -71,15 +67,15 @@ class PreflightDialog:
     
     def _create_dialog(self) -> None:
         """Create the dialog window."""
+        apply_display_scaling()
         if self.parent:
             self.dialog = ctk.CTkToplevel(self.parent)
         else:
             # Create a standalone CTk window instead of toplevel
-            self.dialog = ctk.CTk()
+            self.dialog = ctk.CTk(className=APP_CLASS_NAME)
+            configure_root(self.dialog)
             
         self.dialog.title("Pre-Flight Checklist - freeMarkable")
-        self.dialog.geometry("500x400")
-        self.dialog.resizable(False, False)
         
         # Configure grid
         self.dialog.grid_columnconfigure(0, weight=1)
@@ -128,6 +124,7 @@ class PreflightDialog:
         self.wifi_checkbox = ctk.CTkCheckBox(
             wifi_frame,
             text="",
+            width=24,
             variable=self.wifi_checked,
             command=self._update_proceed_button
         )
@@ -135,9 +132,11 @@ class PreflightDialog:
         
         wifi_text = ctk.CTkLabel(
             wifi_frame,
-            text="Both my reMarkable and this computer are connected to WiFi",
+            text="My reMarkable is connected to this computer (USB cable or the same WiFi)",
             font=ctk.CTkFont(size=13),
-            anchor="w"
+            anchor="w",
+            justify="left",
+            wraplength=440
         )
         wifi_text.grid(row=0, column=1, sticky="ew", pady=10, padx=(0, 10))
         
@@ -149,6 +148,7 @@ class PreflightDialog:
         self.ssh_checkbox = ctk.CTkCheckBox(
             ssh_frame,
             text="",
+            width=24,
             variable=self.ssh_checked,
             command=self._update_proceed_button
         )
@@ -158,7 +158,9 @@ class PreflightDialog:
             ssh_frame,
             text="I have tested that SSH works to my reMarkable device",
             font=ctk.CTkFont(size=13),
-            anchor="w"
+            anchor="w",
+            justify="left",
+            wraplength=440
         )
         ssh_text.grid(row=0, column=1, sticky="ew", pady=10, padx=(0, 10))
         
@@ -170,6 +172,7 @@ class PreflightDialog:
         self.passcode_checkbox = ctk.CTkCheckBox(
             passcode_frame,
             text="",
+            width=24,
             variable=self.passcode_checked,
             command=self._update_proceed_button
         )
@@ -179,7 +182,9 @@ class PreflightDialog:
             passcode_frame,
             text="I have disabled the passcode on my reMarkable device",
             font=ctk.CTkFont(size=13),
-            anchor="w"
+            anchor="w",
+            justify="left",
+            wraplength=440
         )
         passcode_text.grid(row=0, column=1, sticky="ew", pady=10, padx=(0, 10))
         
@@ -191,14 +196,16 @@ class PreflightDialog:
         instructions_text = ctk.CTkLabel(
             instructions_frame,
             text="📋 If you need help with SSH setup:\n"
-                 "• Enable SSH in reMarkable Settings > Storage\n"
-                 "• Test connection: ssh root@<remarkable-ip>\n"
-                 "• Default password is usually shown on device",
+                 "• The SSH password is shown on the tablet under\n"
+                 "  About > Copyrights and licenses (Paper Pro: developer mode first)\n"
+                 "• USB cable: ssh root@10.11.99.1\n"
+                 "• WiFi: ssh root@<tablet's WiFi IP address>",
             font=ctk.CTkFont(size=12),
             text_color="gray",
-            justify="left"
+            justify="left",
+            anchor="w"
         )
-        instructions_text.grid(row=0, column=0, pady=15, padx=15, sticky="ew")
+        instructions_text.grid(row=0, column=0, pady=15, padx=15, sticky="w")
         
         # Buttons
         button_frame = ctk.CTkFrame(self.dialog)
@@ -225,27 +232,6 @@ class PreflightDialog:
             width=200
         )
         self.proceed_button.grid(row=0, column=2, padx=(10, 15), pady=15)
-    
-    def _center_dialog(self) -> None:
-        """Center the dialog on screen."""
-        if not self.dialog:
-            return
-            
-        self.dialog.update_idletasks()
-        
-        # Get screen dimensions
-        screen_width = self.dialog.winfo_screenwidth()
-        screen_height = self.dialog.winfo_screenheight()
-        
-        # Get dialog dimensions
-        dialog_width = self.dialog.winfo_reqwidth()
-        dialog_height = self.dialog.winfo_reqheight()
-        
-        # Calculate position
-        x = (screen_width - dialog_width) // 2
-        y = (screen_height - dialog_height) // 2
-        
-        self.dialog.geometry(f"{dialog_width}x{dialog_height}+{x}+{y}")
     
     def _update_proceed_button(self) -> None:
         """Update proceed button state based on checkbox selections."""

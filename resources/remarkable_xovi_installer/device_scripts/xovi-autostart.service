@@ -1,0 +1,17 @@
+[Unit]
+Description=Start XOVI after the reMarkable UI starts (freeMarkable, opt-in)
+After=xochitl.service
+Wants=xochitl.service
+RequiresMountsFor=/home/root
+ConditionPathExists=/home/root/xovi/start
+ConditionPathExists=/home/root/xovi/freemarkable/autostart.sh
+ConditionPathExists=!/home/root/xovi/freemarkable/disable-autostart
+
+[Service]
+Type=oneshot
+ExecStart=/home/root/xovi/freemarkable/autostart.sh
+RemainAfterExit=yes
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target
