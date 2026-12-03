@@ -25,6 +25,21 @@ from ..config.settings import AppConfig
 from ..utils.url_loader import get_url_loader
 
 
+DEVICE_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "device_scripts"
+XOVI_DIR = "/home/root/xovi"
+REMOTE_STAGING = "/home/root/.fm-staging"
+
+# device_scripts file -> installed path on the tablet. XOVI itself (start,
+# stock, rebuild_hashtable, xovi.so) comes from the upstream bundle.
+FM_FILES = {
+    "pre-start-freemarkable.sh": f"{XOVI_DIR}/scripts/pre-start/freemarkable.sh",
+    "fallback.sh": f"{XOVI_DIR}/freemarkable/fallback.sh",
+    "persist-unit.sh": f"{XOVI_DIR}/freemarkable/persist-unit.sh",
+    "autostart.sh": f"{XOVI_DIR}/freemarkable/autostart.sh",
+    "xovi-autostart.service": f"{XOVI_DIR}/freemarkable/xovi-autostart.service",
+}
+
+
 class InstallationType(Enum):
     """Types of installation supported."""
     FULL = "full"  # XOVI + AppLoader + KOReader
@@ -70,6 +85,7 @@ class InstallationService:
         # State management
         self.installation_state: Optional[InstallationState] = None
         self.current_operation: Optional[str] = None
+        self.activation_result: Dict[str, Optional[bool]] = {}
         
         # Progress callbacks
         self.progress_callback: Optional[Callable[[InstallationProgress], None]] = None
@@ -97,17 +113,14 @@ class InstallationService:
         self.download_urls = {
             'xovi_extensions': self.config.downloads.get_url_for_architecture('xovi_extensions', device_type),
             'appload': self.config.downloads.get_url_for_architecture('appload', device_type),
-            'xovi_binary': self.config.downloads.get_url_for_architecture('xovi_binary', device_type),
             'koreader': self.config.downloads.get_url_for_architecture('koreader', device_type),
             'xovi_tripletap': self.config.downloads.xovi_tripletap_url,  # This doesn't have arch variants
-            'appload_extension': self._get_appload_extension_url()
         }
         
         # Get architecture-specific filenames
         self.download_filenames = {
             'xovi_extensions': self.config.downloads.get_filename_for_architecture('xovi_extensions', device_type),
             'appload': self.config.downloads.get_filename_for_architecture('appload', device_type),
-            'xovi_binary': self.config.downloads.get_filename_for_architecture('xovi_binary', device_type),
             'koreader': self.config.downloads.get_filename_for_architecture('koreader', device_type)
         }
         
@@ -142,6 +155,38 @@ class InstallationService:
             self.progress_callback(progress_info)
     
     def start_installation(self, installation_type: InstallationType,
+                          continue_from_stage: Optional[InstallationStage] = None) -> bool:
+        """Run an installation; refuses to run while another freeMarkable install is running.
+
+        Two installs at once (say the GUI and the command line) restart the
+        tablet's UI so often that it hits xochitl's start limit and reboots.
+        """
+        lock = self._acquire_install_lock()
+        if lock is None:
+            self._log_output("Another freeMarkable installation is already running on this computer. "
+                             "Wait for it to finish (or close it), then try again.")
+            return False
+        try:
+            return self._run_installation(installation_type, continue_from_stage)
+        finally:
+            lock.close()
+
+    def _acquire_install_lock(self):
+        """Take an exclusive lock file; returns the open file, or None if it is held."""
+        import fcntl
+        lock_path = self.config.get_config_dir() / "install.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "w")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return None
+        handle.write(str(os.getpid()))
+        handle.flush()
+        return handle
+
+    def _run_installation(self, installation_type: InstallationType,
                           continue_from_stage: Optional[InstallationStage] = None) -> bool:
         """
         Start the installation process.
@@ -213,6 +258,15 @@ class InstallationService:
             return False
         
         self._log_output("Connected to device successfully")
+
+        # Pick packages by what the tablet reports, not only by the saved setting.
+        arch = self.network_service.execute_command("uname -m", timeout=15).stdout.strip()
+        from ..models.device import DeviceType
+        detected = DeviceType.from_architecture(arch) if arch else None
+        if detected and getattr(self.device, "device_type", None) != detected:
+            self._log_output(f"Tablet reports {arch}: using {detected.display_name} packages")
+            self.device.device_type = detected
+        self._update_urls_for_device()
         return True
     
     def _determine_stages(self, installation_type: InstallationType, 
@@ -253,139 +307,126 @@ class InstallationService:
             return False
     
     def _execute_stage_1(self) -> bool:
-        """Execute Stage 1: Setup, backup, XOVI installation, hashtable rebuild."""
+        """Execute Stage 1: backup, clean previous install, XOVI + AppLoad, hashtable rebuild."""
         self._update_progress(InstallationStage.STAGE_1, 0, "Starting Stage 1 setup")
-        
+
         try:
-            # Step 1: Create backup
             if not self._create_backup():
                 return False
-            self._update_progress(InstallationStage.STAGE_1, 20, "Backup created")
-            
-            # Step 2: Download required files
+            self._update_progress(InstallationStage.STAGE_1, 15, "Backup created")
+
             if not self._download_stage_1_files():
                 return False
-            self._update_progress(InstallationStage.STAGE_1, 40, "Files downloaded")
-            
-            # Step 3: Install XOVI framework
+            self._update_progress(InstallationStage.STAGE_1, 30, "Files downloaded")
+
+            if not self._prepare_device_for_install():
+                return False
+            self._update_progress(InstallationStage.STAGE_1, 40, "Previous installation deactivated")
+
             if not self._install_xovi_framework():
                 return False
-            self._update_progress(InstallationStage.STAGE_1, 70, "XOVI framework installed")
-            
-            # Step 4: Install AppLoad launcher
+            self._update_progress(InstallationStage.STAGE_1, 65, "XOVI framework installed")
+
             if not self._install_appload():
                 return False
-            self._update_progress(InstallationStage.STAGE_1, 85, "AppLoad installed")
-            
-            # Step 5: Rebuild hashtable and restart
+            self._update_progress(InstallationStage.STAGE_1, 75, "AppLoad installed")
+
             if not self._rebuild_hashtable_and_restart():
                 return False
-            self._update_progress(InstallationStage.STAGE_1, 90, "Hashtable rebuilt")
-            
-            # Step 6: Silent ethernet fix safety net
-            self._update_progress(InstallationStage.STAGE_1, 95, "Applying USB ethernet safety fix")
-            self._apply_ethernet_safety_fix()
-            
-            # Note: XOVI activation will be done at the very end of the complete installation
-            self._update_progress(InstallationStage.STAGE_1, 100, "Stage 1 complete - XOVI framework ready")
-            
+            self._update_progress(InstallationStage.STAGE_1, 100, "Stage 1 complete - hashtable rebuilt")
             return True
-            
+
         except Exception as e:
             self._log_output(f"Stage 1 failed: {e}")
             return False
-    
+
     def _execute_stage_2(self) -> bool:
-        """Execute Stage 2: KOReader installation."""
+        """Execute Stage 2: KOReader, then activate XOVI and set up boot activation."""
         self._update_progress(InstallationStage.STAGE_2, 0, "Starting Stage 2 - KOReader installation")
-        
+
         try:
-            # Step 1: Download KOReader
             if not self._download_koreader():
                 return False
-            self._update_progress(InstallationStage.STAGE_2, 30, "KOReader downloaded")
-            
-            # Step 2: Install KOReader
+            self._update_progress(InstallationStage.STAGE_2, 25, "KOReader downloaded")
+
             if not self._install_koreader():
                 return False
-            self._update_progress(InstallationStage.STAGE_2, 80, "KOReader installed")
-            
-            # Step 3: Final configuration and XOVI activation
-            if not self._final_configuration():
-                return False
-            self._update_progress(InstallationStage.STAGE_2, 90, "Final configuration complete")
-            
-            # Note: XOVI activation is handled within _final_configuration()
-            # No need to call _activate_xovi() again here
-            
-            # Step 5: Install tripletap if enabled (optional convenience feature)
-            if self.config.installation.enable_tripletap:
-                if not self._install_tripletap():
-                    # Don't fail the entire installation for tripletap - it's optional
-                    self._log_output("Warning: Tripletap installation failed, but continuing...")
-                self._update_progress(InstallationStage.STAGE_2, 96, "Tripletap installation attempted")
-            
-            # Step 6: Silent ethernet fix safety net
-            self._update_progress(InstallationStage.STAGE_2, 98, "Applying USB ethernet safety fix")
-            self._apply_ethernet_safety_fix()
-            
-            self._update_progress(InstallationStage.STAGE_2, 100, "Stage 2 complete - XOVI activated")
-            
-            return True
-            
+            self._update_progress(InstallationStage.STAGE_2, 50, "KOReader installed")
+
+            return self._finish_installation(InstallationStage.STAGE_2, start_percent=55)
+
         except Exception as e:
             self._log_output(f"Stage 2 failed: {e}")
             return False
-    
+
     def _execute_launcher_only(self) -> bool:
         """Execute launcher-only installation (XOVI + AppLoad without KOReader)."""
-        self._update_progress(InstallationStage.LAUNCHER_ONLY, 0, "Starting launcher installation")
-        
+        stage = InstallationStage.LAUNCHER_ONLY
+        self._update_progress(stage, 0, "Starting launcher installation")
+
         try:
-            # This is essentially Stage 1 without the promise of Stage 2
             if not self._create_backup():
                 return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 25, "Backup created")
-            
+            self._update_progress(stage, 10, "Backup created")
+
             if not self._download_stage_1_files():
                 return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 50, "Files downloaded")
-            
+            self._update_progress(stage, 25, "Files downloaded")
+
+            if not self._prepare_device_for_install():
+                return False
+            self._update_progress(stage, 35, "Previous installation deactivated")
+
             if not self._install_xovi_framework():
                 return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 75, "XOVI framework installed")
-            
+            self._update_progress(stage, 50, "XOVI framework installed")
+
             if not self._install_appload():
                 return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 90, "AppLoad installed")
-            
+            self._update_progress(stage, 55, "AppLoad installed")
+
             if not self._rebuild_hashtable_and_restart():
                 return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 95, "System restarting with launcher")
+            self._update_progress(stage, 70, "Hashtable rebuilt")
 
-            # Final step: Activate XOVI
-            if not self._activate_xovi():
-                return False
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 98, "XOVI activated")
+            return self._finish_installation(stage, start_percent=75)
 
-            # Optional: Install tripletap if enabled (convenience feature)
-            if self.config.installation.enable_tripletap:
-                if not self._install_tripletap():
-                    # Don't fail the entire installation for tripletap - it's optional
-                    self._log_output("Warning: Tripletap installation failed, but continuing...")
-                self._update_progress(InstallationStage.LAUNCHER_ONLY, 96, "Tripletap installation attempted")
-
-            # Silent ethernet fix safety net
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 98, "Applying USB ethernet safety fix")
-            self._apply_ethernet_safety_fix()
-
-            self._update_progress(InstallationStage.LAUNCHER_ONLY, 100, "Launcher installation complete, XOVI is active")
-            
-            return True
-            
         except Exception as e:
             self._log_output(f"Launcher installation failed: {e}")
             return False
+
+    def _finish_installation(self, stage: InstallationStage, start_percent: float) -> bool:
+        """Activate XOVI, verify it, and set up the optional boot-time services."""
+        self.activation_result = {"xovi_active": False, "appload_loaded": False,
+                                  "autostart": None, "tripletap": None}
+
+        self._cleanup_device_files()
+
+        self._update_progress(stage, start_percent, "Activating XOVI")
+        if not self._activate_xovi():
+            return False
+        self._update_progress(stage, start_percent + 15, "XOVI active")
+
+        if self.config.installation.enable_tripletap:
+            self._update_progress(stage, start_percent + 20, "Installing triple-tap")
+            self.activation_result["tripletap"] = self._install_tripletap()
+            if not self.activation_result["tripletap"]:
+                self._log_output("Warning: triple-tap installation failed; continuing")
+
+        if self.config.installation.enable_autostart:
+            self._update_progress(stage, start_percent + 30, "Enabling XOVI at boot")
+            self.activation_result["autostart"] = self._enable_autostart()
+            if not self.activation_result["autostart"]:
+                self._log_output("Warning: could not enable XOVI at boot; continuing")
+        else:
+            self._disable_autostart()
+
+        self._apply_ethernet_safety_fix()
+        self.network_service.execute_command(f"rm -rf {REMOTE_STAGING}")
+
+        self._log_installation_summary()
+        self._update_progress(stage, 100, "Installation complete - XOVI is active")
+        return True
     
     def _create_backup(self) -> bool:
         """Create system backup before installation."""
@@ -404,866 +445,410 @@ class InstallationService:
             return False
     
     def _download_stage_1_files(self) -> bool:
-        """Download files needed for Stage 1."""
-        self._log_output("Downloading required files...")
-        
-        # Update URLs for current device before downloading
+        """Download the XOVI bundle and AppLoad for this device."""
+        self._log_output("Downloading XOVI and AppLoad...")
         self._update_urls_for_device()
-        
-        files_to_download = [
-            ('xovi_extensions', self.download_filenames['xovi_extensions']),
-            ('appload', self.download_filenames['appload']),
-            ('xovi_binary', self.download_filenames['xovi_binary'])
-        ]
-        
         try:
-            for url_key, filename in files_to_download:
-                url = self.download_urls[url_key]
-                self._log_output(f"Downloading {filename}...")
-                
+            for key in ("xovi_extensions", "appload"):
+                url = self.download_urls[key]
+                if not url:
+                    self._log_output(f"No download URL configured for {key}")
+                    return False
+                filename = self.download_filenames[key]
                 file_item = self.file_service.download_file(url, filename)
                 self._log_output(f"Downloaded {filename} ({file_item.size} bytes)")
-            
-            # Extract appload package locally like Bash script does (line 556)
-            self._log_output("Extracting AppLoad package locally...")
-            appload_filename = self.download_filenames['appload']
-            appload_zip = self.config.get_downloads_directory() / appload_filename
-            if appload_zip.exists():
-                import zipfile
-                with zipfile.ZipFile(appload_zip, 'r') as zip_ref:
-                    zip_ref.extractall(self.config.get_downloads_directory())
-                self._log_output("AppLoad package extracted to downloads directory")
-            
             return True
-            
         except Exception as e:
             self._log_output(f"Download failed: {e}")
             return False
-    
+
     def _download_koreader(self) -> bool:
         """Download KOReader for Stage 2."""
         self._log_output("Downloading KOReader...")
-        
         try:
-            # Update URLs for current device before downloading
             self._update_urls_for_device()
-            
-            url = self.download_urls['koreader']
-            filename = self.download_filenames['koreader']
-            file_item = self.file_service.download_file(url, filename)
-            self._log_output(f"Downloaded KOReader ({file_item.size} bytes)")
+            file_item = self.file_service.download_file(self.download_urls['koreader'],
+                                                        self.download_filenames['koreader'])
+            self._log_output(f"Downloaded {self.download_filenames['koreader']} ({file_item.size} bytes)")
             return True
-            
         except Exception as e:
             self._log_output(f"KOReader download failed: {e}")
             return False
-    
+
+    # ------------------------------------------------------------------
+    # Device helpers
+    # ------------------------------------------------------------------
+
+    def _run_device(self, command: str, what: str, timeout: Optional[int] = 120,
+                    real_time_output: bool = False):
+        """Run a command on the device, logging its output and any failure."""
+        result = self.network_service.execute_command(
+            command, timeout=timeout, real_time_output=real_time_output)
+        if not real_time_output:
+            for line in (result.stdout or "").strip().splitlines():
+                self._log_output(f"  {line}")
+        if not result.success:
+            detail = (result.stderr or "").strip() or f"exit code {result.exit_code}"
+            self._log_output(f"{what} failed: {detail}")
+        return result
+
+    def _upload(self, local_path: Path, remote_path: str) -> bool:
+        if not local_path.exists():
+            self._log_output(f"Missing local file: {local_path}")
+            return False
+        if not self.network_service.upload_file(local_path, remote_path):
+            self._log_output(f"Failed to upload {local_path.name} to {remote_path}")
+            return False
+        return True
+
+    def _upload_device_scripts(self, names: List[str], remote_dir: str) -> bool:
+        """Upload files from the device_scripts folder; make the .sh ones executable."""
+        for name in names:
+            if not self._upload(DEVICE_SCRIPTS_DIR / name, f"{remote_dir}/{name}"):
+                return False
+        scripts = [f"{remote_dir}/{n}" for n in names if n.endswith(".sh")]
+        if scripts:
+            self.network_service.execute_command("chmod 755 " + " ".join(scripts))
+        return True
+
+    def _prepare_device_for_install(self) -> bool:
+        """Remove the previous installation so the reinstall starts clean.
+
+        Stops triple-tap and autostart, removes their boot units (including the
+        copies on the root filesystem), deactivates XOVI, keeps KOReader's
+        settings and history aside, then deletes /home/root/xovi.
+        """
+        self._log_output("Removing the previous installation (KOReader settings are kept)...")
+        self.network_service.execute_command(f"rm -rf {REMOTE_STAGING} && mkdir -p {REMOTE_STAGING}")
+        if not self._upload_device_scripts(["uninstall.sh", "persist-unit.sh"], REMOTE_STAGING):
+            return False
+        result = self._run_device(f"bash {REMOTE_STAGING}/uninstall.sh --deactivate-only",
+                                  "Deactivating the previous installation")
+        if not result.success:
+            return False
+
+        result = self._run_device(f"""
+            S={REMOTE_STAGING}/koreader-userdata
+            mkdir -p "$S"
+            for KO in {XOVI_DIR}/exthome/appload/koreader /home/root/.fm-old-xovi/exthome/appload/koreader; do
+                [ -d "$KO" ] || continue
+                for item in settings settings.reader.lua history; do
+                    if [ -e "$KO/$item" ] && [ ! -e "$S/$item" ]; then
+                        cp -a "$KO/$item" "$S/" && echo "Saved KOReader $item"
+                    fi
+                done
+            done
+            rm -rf {XOVI_DIR} /home/root/.fm-old-xovi
+        """, "Saving KOReader settings")
+        return result.success
+
+    def _cleanup_device_files(self) -> None:
+        """Remove upload leftovers from /home/root."""
+        self.network_service.execute_command(
+            "rm -f /home/root/extensions.zip /home/root/install-xovi-for-rm "
+            "/home/root/appload.so /home/root/qtfb-shim.so /home/root/qtfb-shim-32bit.so "
+            "/home/root/koreader-remarkable*.zip /home/root/xovi-tripletap*.zip")
+
+    # ------------------------------------------------------------------
+    # Installation steps
+    # ------------------------------------------------------------------
+
     def _install_xovi_framework(self) -> bool:
-        """Install XOVI framework on device."""
-        self._log_output("Installing XOVI framework...")
-        
+        """Install the upstream XOVI bundle, AppLoad, the qtfb shims and freeMarkable's hooks."""
+        self._log_output("Installing XOVI and AppLoad...")
+
         try:
-            # Upload and extract XOVI extensions
-            extensions_filename = self.download_filenames['xovi_extensions']
-            extensions_file = self.config.get_downloads_directory() / extensions_filename
-            self._log_output(f"Uploading extensions file: {extensions_file}")
-            if not self.network_service.upload_file(extensions_file, '/home/root/extensions.zip'):
-                self._log_output("Failed to upload extensions file")
-                return False
-            
-            # Upload all required files like Bash script (line 574)
             downloads_dir = self.config.get_downloads_directory()
-            xovi_binary_filename = self.download_filenames['xovi_binary']
-            files_to_upload = [
-                (xovi_binary_filename, xovi_binary_filename),
-                ('appload.so', 'appload.so'),  # From extracted appload package
-                ('qtfb-shim.so', 'qtfb-shim.so'),  # From extracted appload package
-                ('qtfb-shim-32bit.so', 'qtfb-shim-32bit.so')  # From extracted appload package
+            bundle = downloads_dir / self.download_filenames['xovi_extensions']
+            appload = downloads_dir / self.download_filenames['appload']
+            for local_path, remote_name in ((bundle, "xovi.tar.gz"), (appload, "appload.tar.gz")):
+                self._log_output(f"Uploading {local_path.name}...")
+                if not self._upload(local_path, f"{REMOTE_STAGING}/{remote_name}"):
+                    return False
+
+            result = self._run_device(f"""
+                set -e
+                S={REMOTE_STAGING}
+                X={XOVI_DIR}
+                tar -xzf "$S/xovi.tar.gz" -C /home/root
+                [ -x "$X/start" ] && [ -f "$X/xovi.so" ] || {{ echo "XOVI bundle is missing start or xovi.so" >&2; exit 1; }}
+                rm -rf "$S/appload" && mkdir "$S/appload"
+                tar -xzf "$S/appload.tar.gz" -C "$S/appload"
+                APPLOAD=$(find "$S/appload" -name appload.so -type f | head -n 1)
+                [ -n "$APPLOAD" ] || {{ echo "appload.so not found in the AppLoad package" >&2; exit 1; }}
+                cp -f "$APPLOAD" "$X/extensions.d/appload.so"
+                mkdir -p /home/root/shims "$X/exthome/appload"
+                find "$S/appload" -name 'qtfb-shim*.so' -type f -exec cp -f {{}} /home/root/shims/ \\;
+                chmod 755 "$X/extensions.d/"*.so
+                rm -rf "$S/appload" "$S/xovi.tar.gz" "$S/appload.tar.gz"
+                echo "Active extensions: $(ls "$X/extensions.d" | tr '\\n' ' ')"
+                echo "Shims: $(ls /home/root/shims | tr '\\n' ' ')"
+            """, "Installing XOVI and AppLoad")
+            if not result.success:
+                return False
+
+            self._log_output("Installing freeMarkable's crash fallback and helpers...")
+            if not self._upload_device_scripts(list(FM_FILES), REMOTE_STAGING):
+                return False
+            install_cmds = [f"mkdir -p {XOVI_DIR}/freemarkable {XOVI_DIR}/scripts/pre-start"]
+            install_cmds += [
+                f"cp -f {REMOTE_STAGING}/{src} {dst} && chmod {'755' if src.endswith('.sh') else '644'} {dst}"
+                for src, dst in FM_FILES.items()
             ]
-            
-            for local_file, remote_file in files_to_upload:
-                local_path = downloads_dir / local_file
-                if local_path.exists():
-                    self._log_output(f"Uploading {local_file}...")
-                    if not self.network_service.upload_file(local_path, f'/home/root/{remote_file}'):
-                        self._log_output(f"Failed to upload {local_file}")
-                        return False
-                else:
-                    self._log_output(f"Warning: {local_file} not found, skipping")
-            
-            # SIMPLIFIED: Break down the complex command into smaller parts for better error handling
-            self._log_output("Starting XOVI framework setup...")
-            
-            # Step 1: Clean up and extract
-            result1 = self.network_service.execute_command("cd /home/root && rm -rf extensions-arm32-testing/ 2>/dev/null || true")
-            if not result1.success:
-                self._log_output(f"Cleanup failed: {result1.stderr}")
-                return False
-                
-            result2 = self.network_service.execute_command("cd /home/root && unzip -o extensions.zip")
-            if not result2.success:
-                self._log_output(f"Unzip failed: {result2.stderr}")
-                return False
-            
-            self._log_output(f"Unzip output: {result2.stdout}")
-            
-            # Step 2b: Check what was actually extracted
-            result3 = self.network_service.execute_command("cd /home/root && ls -la")
-            self._log_output(f"Root directory contents after unzip: {result3.stdout}")
-            
-            # The zip extracts files directly, not into a directory! Let's move the .so files
-            self._log_output("Zip extracts files directly - moving .so files to extensions directory")
-            
-            # Step 3: Create directory structure
-            result4 = self.network_service.execute_command("cd /home/root && mkdir -p xovi/extensions.d xovi")
-            if not result4.success:
-                self._log_output(f"Directory creation failed: {result4.stderr}")
-                return False
-            
-            # Step 4: Move all the .so extension files to the extensions directory
-            extension_files = [
-                "fileman.so",
-                "framebuffer-spy.so",
-                "qt-command-executor.so",
-                "qt-resource-rebuilder.so",
-                "random-suspend-screen.so",
-                "webserver-remote.so",
-                "xovi-message-broker.so"
-            ]
-            
-            for ext_file in extension_files:
-                result5 = self.network_service.execute_command(f"cd /home/root && mv {ext_file} xovi/extensions.d/ 2>/dev/null || echo 'File {ext_file} not found'")
-                if "not found" in result5.stdout:
-                    self._log_output(f"Warning: {ext_file} was not found, skipping")
-                else:
-                    self._log_output(f"Moved {ext_file} to extensions directory")
-            
-            # Step 5: Fix permissions for extension files
-            result6 = self.network_service.execute_command("cd /home/root && chmod +x xovi/extensions.d/*.so 2>/dev/null || echo 'No .so files to chmod'")
-            self._log_output(f"Permission setting result: {result6.stdout}")
-            
-            # Step 6: Install XOVI binary
-            xovi_binary_filename = self.download_filenames['xovi_binary']
-            result7 = self.network_service.execute_command(f"cd /home/root && mv {xovi_binary_filename} xovi/xovi.so && chmod +x xovi/xovi.so")
-            if not result7.success:
-                self._log_output(f"XOVI binary installation failed: {result7.stderr}")
-                return False
-            
-            # Step 6b: Install AppLoad extension to extensions directory (appload.so already uploaded)
-            self._log_output("Installing AppLoad extension from uploaded files...")
-            result6c = self.network_service.execute_command("cd /home/root && cp appload.so xovi/extensions.d/ && chmod +x xovi/extensions.d/appload.so")
-            if not result6c.success:
-                self._log_output(f"AppLoad extension installation failed: {result6c.stderr}")
-                return False
-            
-            self._log_output("AppLoad extension binary installed!")
-            
-            # Step 6c: Setup shim files (exact Bash script logic - lines 735-738)
-            self._log_output("Setting up qtfb-shim files...")
-            
-            # Create shims directory and copy shim files (exact Bash script logic)
-            result6d = self.network_service.execute_command("""
-                mkdir -p /home/root/shims
-                cp /home/root/qtfb-shim.so /home/root/shims/ 2>/dev/null || echo 'qtfb-shim.so not found'
-                cp /home/root/qtfb-shim-32bit.so /home/root/shims/ 2>/dev/null || echo 'qtfb-shim-32bit.so not found'
-                echo 'Shim files setup completed'
-            """)
-            if not result6d.success:
-                self._log_output(f"Shim files setup failed: {result6d.stderr}")
-                return False
-                
-            self._log_output("Shim files configured successfully!")
-            self._log_output("Basic XOVI setup completed, now creating essential scripts...")
-            
-            # Step 7: Create the CRITICAL start script with enhanced Paper Pro handling and logging
-            result7a = self.network_service.execute_command("""cd /home/root && cat > xovi/start << 'START_SCRIPT_EOF'
-#!/bin/bash
+            result = self._run_device(" && ".join(install_cmds), "Installing helper scripts")
+            return result.success
 
-LOG_DIR="/home/root/xovi"
-LOG_FILE="${LOG_DIR}/start.log"
-OVERRIDE_SRC="/home/root/xovi/etc_override"
-OVERRIDE_TARGET="/etc/systemd/system/xochitl.service.d"
-OVERRIDE_FILE="${OVERRIDE_TARGET}/xovi.conf"
-
-mkdir -p "$LOG_DIR"
-touch "$LOG_FILE"
-
-timestamp() {
-    date '+%Y-%m-%d %H:%M:%S'
-}
-
-log() {
-    local message="$1"
-    echo "$(timestamp) - $message" | tee -a "$LOG_FILE"
-}
-
-log "----- XOVI start invoked -----"
-
-IS_PAPER_PRO=0
-if grep -qE "reMarkable (Ferrari|Chiappa)" /proc/device-tree/model 2>/dev/null; then
-    IS_PAPER_PRO=1
-    log "Detected reMarkable Paper Pro - enabling special filesystem handling"
-fi
-
-ensure_rw() {
-    if [ "$IS_PAPER_PRO" -eq 1 ]; then
-        log "Attempting to remount root filesystem as read-write"
-        mount -o remount,rw / 2>/dev/null && log "Root filesystem remounted read-write" || log "Warning: Could not remount root filesystem"
-
-        if mountpoint -q /etc; then
-            mount -o remount,rw /etc 2>/dev/null && log "/etc remounted read-write" || log "Warning: Could not remount /etc"
-        fi
-    fi
-}
-
-restore_ro() {
-    if [ "$IS_PAPER_PRO" -eq 1 ]; then
-        mount -o remount,ro /etc 2>/dev/null || true
-        mount -o remount,ro / 2>/dev/null || true
-        log "Restored read-only mounts"
-    fi
-}
-
-prepare_override() {
-    ensure_rw
-    mkdir -p "$OVERRIDE_SRC"
-    chmod 755 "$OVERRIDE_SRC"
-    rm -f "$OVERRIDE_SRC/xovi.conf"
-    mkdir -p "$OVERRIDE_TARGET"
-}
-
-write_override() {
-    log "Writing override definition to $OVERRIDE_SRC/xovi.conf"
-    cat << 'END_XOVI_CONF' > "$OVERRIDE_SRC/xovi.conf"
-[Service]
-Environment="QML_DISABLE_DISK_CACHE=1"
-Environment="QML_XHR_ALLOW_FILE_WRITE=1"
-Environment="QML_XHR_ALLOW_FILE_READ=1"
-Environment="LD_PRELOAD=/home/root/xovi/xovi.so"
-END_XOVI_CONF
-
-    if [ $? -ne 0 ]; then
-        log "ERROR: Could not write source override file"
-        return 1
-    fi
-
-    chmod 644 "$OVERRIDE_SRC/xovi.conf"
-
-    ensure_rw
-    log "Copying override into $OVERRIDE_FILE"
-    if ! cp "$OVERRIDE_SRC/xovi.conf" "$OVERRIDE_FILE"; then
-        log "ERROR: Failed to copy override into /etc"
-        return 1
-    fi
-    chmod 644 "$OVERRIDE_FILE"
-    sync
-    log "Override file deployed"
-}
-
-prepare_override
-if ! write_override; then
-    restore_ro
-    exit 1
-fi
-restore_ro
-
-log "Reloading systemd daemon"
-systemctl daemon-reload
-
-log "Restarting xochitl with XOVI preload"
-if systemctl restart xochitl; then
-    log "xochitl restart completed successfully"
-else
-    RC=$?
-    log "xochitl restart returned exit code $RC (often expected when activating XOVI)"
-fi
-
-restore_ro
-log "XOVI start script completed"
-exit 0
-START_SCRIPT_EOF
-""")
-            if not result7a.success:
-                self._log_output(f"Start script creation failed: {result7a.stderr}")
-                return False
-            
-            result7b = self.network_service.execute_command("cd /home/root && chmod +x xovi/start")
-            if not result7b.success:
-                self._log_output(f"Start script permission setting failed: {result7b.stderr}")
-                return False
-            
-            # Step 8: Create stop script using heredoc for reliability
-            result7c = self.network_service.execute_command("""cd /home/root && cat > xovi/stop << 'STOP_SCRIPT_EOF'
-#!/bin/bash
-# WARNING: This script stops XOVI and disables USB ethernet gadget
-# ONLY use this in restore/uninstall scripts, NEVER during live operations
-
-LOG_FILE="/home/root/xovi/start.log"
-
-log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE"
-}
-
-log "----- XOVI stop invoked -----"
-
-if mountpoint -q /etc/systemd/system/xochitl.service.d; then
-    umount /etc/systemd/system/xochitl.service.d 2>/dev/null || log "Warning: Failed to unmount override bind"
-fi
-
-systemctl daemon-reload
-systemctl restart xochitl
-log "XOVI stop completed"
-STOP_SCRIPT_EOF
-""")
-            if not result7c.success:
-                self._log_output(f"Stop script creation failed: {result7c.stderr}")
-                return False
-            
-            result7d = self.network_service.execute_command("cd /home/root && chmod +x xovi/stop")
-            if not result7d.success:
-                self._log_output(f"Stop script permission setting failed: {result7d.stderr}")
-                return False
-            
-            # Step 8b: CRITICAL - Create autostart systemd service for XOVI
-            # This ensures XOVI tmpfs overlay persists across reboots (especially important for Paper Pro)
-            self._log_output("Creating XOVI autostart service for persistent activation...")
-            result7e = self.network_service.execute_command("""cd /home/root && cat > xovi/xovi-autostart.service << 'AUTOSTART_SERVICE_EOF'
-[Unit]
-Description=XOVI Auto-Start Service
-After=multi-user.target
-Before=xochitl.service
-
-[Service]
-Type=oneshot
-ExecStartPre=/bin/mkdir -p /etc/systemd/system/xochitl.service.d
-ExecStart=/home/root/xovi/start
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-AUTOSTART_SERVICE_EOF
-""")
-            if not result7e.success:
-                self._log_output(f"Warning: Autostart service creation failed: {result7e.stderr}")
-                self._log_output("XOVI may not persist across reboots - manual activation may be needed")
-            else:
-                # Enable the autostart service without immediately triggering xochitl restart
-                detection_result = self.network_service.execute_command(
-                    "grep -qE 'reMarkable (Ferrari|Chiappa)' /proc/device-tree/model && echo PAPER_PRO || echo OTHER"
-                )
-                is_paper_pro = detection_result.success and "PAPER_PRO" in detection_result.stdout
-                if is_paper_pro:
-                    self._log_output("Paper Pro detected while enabling autostart - temporarily remounting / and /etc read-write")
-                    self.network_service.execute_command("mount -o remount,rw / 2>/dev/null || true")
-                    self.network_service.execute_command("mount -o remount,rw /etc 2>/dev/null || true")
-
-                enable_steps = [
-                    ("create systemd directory", "mkdir -p /etc/systemd/system"),
-                    ("install autostart service", "cp /home/root/xovi/xovi-autostart.service /etc/systemd/system/xovi-autostart.service && chmod 644 /etc/systemd/system/xovi-autostart.service"),
-                    ("reload systemd", "systemctl daemon-reload"),
-                    ("enable autostart service", "systemctl enable xovi-autostart.service")
-                ]
-
-                enable_success = True
-                for description, command in enable_steps:
-                    step_result = self.network_service.execute_command(command)
-                    if not step_result.success:
-                        self._log_output(f"Warning: Failed to {description}: {step_result.stderr or step_result.stdout}")
-                        enable_success = False
-                        break
-
-                if is_paper_pro:
-                    self.network_service.execute_command("mount -o remount,ro /etc 2>/dev/null || true")
-                    self.network_service.execute_command("mount -o remount,ro / 2>/dev/null || true")
-
-                if enable_success:
-                    self._log_output("XOVI autostart service enabled - it will run automatically on each boot")
-                else:
-                    self._log_output("Warning: Could not fully enable XOVI autostart service - manual setup may be required")
-
-            # Step 9: Create the rebuild script in a separate step for better debugging
-            rebuild_script_content = '''#!/bin/bash
-
-if [[ ! -e '/home/root/xovi/extensions.d/qt-resource-rebuilder.so' ]]; then
-    echo "Please install qt-resource-rebuilder before updating the hashtable"
-    exit 1
-fi
-
-echo "Rebuilding hashtable..."
-
-# stop systemwide gui process
-systemctl stop xochitl.service
-
-if pidof xochitl; then
-  kill -15 $(pidof xochitl)
-fi
-
-# make sure the resource-rebuilder folder exists.
-mkdir -p /home/root/xovi/exthome/qt-resource-rebuilder
-
-# remove the actual hashtable
-rm -f /home/root/xovi/exthome/qt-resource-rebuilder/hashtab
-
-echo "Starting hashtable rebuild process..."
-echo "This may take several minutes. Progress will be shown below:"
-echo ""
-
-# start update hashtab process with visible output
-QMLDIFF_HASHTAB_CREATE=/home/root/xovi/exthome/qt-resource-rebuilder/hashtab QML_DISABLE_DISK_CACHE=1 LD_PRELOAD=/home/root/xovi/xovi.so /usr/bin/xochitl 2>&1 | while IFS= read line; do
-  echo "$line"
-  if [[ "$line" == "[qmldiff]: Hashtab saved to /home/root/xovi/exthome/qt-resource-rebuilder/hashtab" ]]; then
-    # found the completion line, kill the process
-    kill -15 $(pidof xochitl)
-  fi
-done
-
-echo ""
-echo "Hashtable rebuild completed. Restarting xochitl service..."
-
-# wait then restart systemd service
-sleep 5
-systemctl start xochitl.service
-
-echo "XOVI hashtable rebuild completed successfully!"'''
-            
-            # Write the script content to a file
-            result8 = self.network_service.execute_command(f"cd /home/root && cat > xovi/rebuild-hashtable.sh << 'REBUILD_EOF'\\n{rebuild_script_content}\\nREBUILD_EOF")
-            if not result8.success:
-                self._log_output(f"Rebuild script creation failed: {result8.stderr}")
-                return False
-            
-            # Make it executable
-            result9 = self.network_service.execute_command("cd /home/root && chmod +x xovi/rebuild-hashtable.sh")
-            if not result9.success:
-                self._log_output(f"Script permission setting failed: {result9.stderr}")
-                return False
-            
-            # Cleanup - remove the zip file and any remaining install script
-            result10 = self.network_service.execute_command("cd /home/root && rm -f extensions.zip install-xovi-for-rm")
-            if not result10.success:
-                self._log_output(f"Cleanup failed: {result10.stderr}")
-                # Continue anyway
-            
-            self._log_output("XOVI framework installation completed successfully!")
-            return True
-            
         except Exception as e:
             self._log_output(f"XOVI installation failed: {e}")
             return False
-    
+
     def _install_appload(self) -> bool:
-        """Install AppLoad launcher - following Bash script exactly (lines 1055-1064, 749-751)."""
-        self._log_output("Installing AppLoad launcher...")
-        
-        try:
-            # Step 1: Create AppLoad directory structure (Bash lines 1055-1057)
-            self._log_output("Creating AppLoad directory structure...")
-            result1 = self.network_service.execute_command("mkdir -p /home/root/xovi/exthome/appload")
-            if not result1.success:
-                self._log_output(f"AppLoad directory creation failed: {result1.stderr}")
-                return False
-            
-            # Step 2: Configure AppLoad extension (Bash lines 749-751)
-            # The appload.so should already be installed to extensions.d by _install_xovi_framework
-            self._log_output("Configuring AppLoad extension...")
-            result2 = self.network_service.execute_command("echo 'enabled=1' > /home/root/xovi/extensions.d/appload.so.conf")
-            if not result2.success:
-                self._log_output(f"AppLoad configuration failed: {result2.stderr}")
-                return False
-            
-            # Step 3: Verify AppLoad is properly installed
-            verify_result = self.network_service.execute_command("ls -la /home/root/xovi/extensions.d/appload.so* && cat /home/root/xovi/extensions.d/appload.so.conf")
-            if verify_result.success:
-                self._log_output(f"AppLoad verification: {verify_result.stdout}")
-            else:
-                self._log_output("Warning: AppLoad verification failed, but continuing...")
-            
-            self._log_output("AppLoad launcher installed and configured successfully")
-            return True
-            
-        except Exception as e:
-            self._log_output(f"AppLoad installation failed: {e}")
-            return False
-    
+        """Check that AppLoad is in place (it is installed with the XOVI bundle)."""
+        result = self._run_device(f"test -f {XOVI_DIR}/extensions.d/appload.so && "
+                                  f"test -f /home/root/shims/qtfb-shim.so",
+                                  "Checking AppLoad")
+        if result.success:
+            self._log_output("AppLoad extension and qtfb shims installed")
+        return result.success
+
     def _install_koreader(self) -> bool:
-        """Install KOReader application - following Bash script exactly (lines 1042-1067)."""
+        """Install KOReader as an AppLoad app, restoring saved KOReader settings."""
         self._log_output("Installing KOReader...")
-        
+
         try:
-            # Upload KOReader zip file to device
-            koreader_filename = self.download_filenames['koreader']
-            koreader_file = self.config.get_downloads_directory() / koreader_filename
-            if not self.network_service.upload_file(koreader_file, f'/home/root/{koreader_filename}'):
+            koreader_file = self.config.get_downloads_directory() / self.download_filenames['koreader']
+            self.network_service.execute_command(f"mkdir -p {REMOTE_STAGING}")
+            if not self._upload(koreader_file, f"{REMOTE_STAGING}/koreader.zip"):
                 return False
-            
-            # Extract and install following EXACT Bash script logic (lines 1046-1064)
-            koreader_filename = self.download_filenames['koreader']
-            result = self.network_service.execute_command(f"""
-                cd /home/root
-                
-                # Remove old KOReader if it exists (line 1050)
-                rm -rf koreader 2>/dev/null || true
-                
-                # Extract KOReader (line 1053)
-                unzip -q {koreader_filename}
-                # Create AppLoad directory structure (line 1056)
-                mkdir -p /home/root/xovi/exthome/appload
-                
-                # Remove old KOReader from AppLoad directory (line 1059)
-                rm -rf /home/root/xovi/exthome/appload/koreader 2>/dev/null || true
-                
-                # Move KOReader to AppLoad directory (line 1062) - CRITICAL STEP!
-                mv /home/root/koreader /home/root/xovi/exthome/appload/
-                
-                echo 'KOReader extracted and moved to AppLoad directory'
-            """)
-            
+
+            result = self._run_device(f"""
+                set -e
+                S={REMOTE_STAGING}
+                A={XOVI_DIR}/exthome/appload
+                SAVED="$S/koreader-userdata"
+                rm -rf "$S/kor" && mkdir "$S/kor"
+                unzip -q -o "$S/koreader.zip" -d "$S/kor"
+                SRC=$(dirname "$(find "$S/kor" -maxdepth 2 -name koreader.sh -type f | head -n 1)")
+                [ -f "$SRC/koreader.sh" ] || {{ echo "koreader.sh not found in the archive" >&2; exit 1; }}
+                # Settings from the copy being replaced, or saved before a reinstall
+                for item in settings settings.reader.lua history; do
+                    for FROM in "$A/koreader" "$SAVED"; do
+                        if [ -e "$FROM/$item" ]; then
+                            rm -rf "$SRC/$item"
+                            cp -a "$FROM/$item" "$SRC/"
+                            echo "Restored KOReader $item"
+                            break
+                        fi
+                    done
+                done
+                mkdir -p "$A"
+                rm -rf "$A/koreader"
+                mv "$SRC" "$A/koreader"
+                rm -rf "$S/kor" "$S/koreader.zip"
+                if [ -f "$A/koreader/external.manifest.json" ]; then
+                    echo "KOReader is registered with AppLoad"
+                else
+                    echo "Warning: external.manifest.json missing - KOReader will not show in AppLoad" >&2
+                fi
+            """, "Installing KOReader", timeout=300)
+
             if not result.success:
-                self._log_output(f"KOReader installation failed: {result.stderr}")
                 return False
-            
-            self._log_output("KOReader installed successfully")
+            if result.stderr.strip():
+                self._log_output(result.stderr.strip())
+            self._log_output("KOReader installed")
             return True
-            
+
         except Exception as e:
             self._log_output(f"KOReader installation failed: {e}")
             return False
-    
+
     def _rebuild_hashtable_and_restart(self) -> bool:
-        """Rebuild hashtable and restart xochitl."""
-        self._log_output("Rebuilding hashtable and restarting xochitl...")
-        
-        try:
-            # Stop xochitl
-            result = self.network_service.execute_command("systemctl stop xochitl")
-            if not result.success:
-                self._log_output("Warning: Could not stop xochitl")
-            
-            # Rebuild hashtable with real-time output and no timeout
-            self._log_output("Starting hashtable rebuild - this may take several minutes...")
-            result = self.network_service.execute_command(
-                "cd /home/root/xovi && ./rebuild-hashtable.sh",
-                timeout=None,  # No timeout - let it run as long as needed
-                real_time_output=True  # Show real-time progress
-            )
-            
-            if not result.success:
-                self._log_output(f"Hashtable rebuild failed: {result.stderr}")
-                return False
-            
-            # Start xochitl
-            result = self.network_service.execute_command("systemctl start xochitl")
-            if not result.success:
-                self._log_output(f"Failed to restart xochitl: {result.stderr}")
-                return False
-            
-            self._log_output("Hashtable rebuilt and xochitl restarted")
-            return True
-            
-        except Exception as e:
-            self._log_output(f"Hashtable rebuild failed: {e}")
-            return False
-    
-    def _activate_xovi(self) -> bool:
-        """Activates XOVI by creating a tmpfs override for the xochitl service."""
-        self._log_output("Activating XOVI via tmpfs service override...")
-        
-        # Use the start script we just created to ensure consistency
-        result = self.network_service.execute_command("cd /home/root/xovi && ./start")
-        
+        """Rebuild the qt-resource-rebuilder hashtable for this OS version.
+
+        Uses XOVI's rebuild_hashtable (it waits for Enter, so one is piped in).
+        It leaves the UI stopped, so the stock UI is started again afterwards.
+        """
+        self._log_output("Rebuilding the hashtable for this OS version - about a minute; "
+                         "the tablet screen freezes meanwhile...")
+        hashtab = f"{XOVI_DIR}/exthome/qt-resource-rebuilder/hashtab"
+        result = self.network_service.execute_command(
+            f"systemctl reset-failed xochitl 2>/dev/null; "
+            f"printf '\\n' | timeout 600 {XOVI_DIR}/rebuild_hashtable 2>&1 "
+            f"| grep -E '^\\[qmldiff\\]: Hashtab saved|^Hashtable rebuilt|panicked' | uniq; "
+            f"systemctl reset-failed xochitl 2>/dev/null; "
+            f"systemctl start xochitl; test -s {hashtab}",
+            timeout=700)
+        for line in (result.stdout or "").strip().splitlines():
+            self._log_output(f"  {line.strip()}")
         if not result.success:
-            # Check for exit code -1 (connection timeout/failure)
-            if result.exit_code == -1:
-                self._log_output("Expected: Connection lost during XOVI activation - this is normal")
-                self._log_output("The xochitl restart caused the connection to drop (expected behavior)")
-                self._log_output("XOVI has been activated but requires a HARD REBOOT to function properly")
-                self._log_output("Installation is SUCCESSFUL - device needs power button reboot")
-                return True
-            # Check if this is the expected "Job for xochitl.service failed" error
-            elif "job for xochitl.service failed" in result.stderr.lower() or "failed" in result.stderr.lower():
-                self._log_output("Expected: XOVI activation caused xochitl restart failure - this is normal")
-                self._log_output("XOVI has been activated but requires a HARD REBOOT to function properly")
-                self._log_output("Installation is SUCCESSFUL - device needs power button reboot")
-                return True
-            else:
-                self._log_output(f"CRITICAL: Unexpected XOVI activation error (exit code: {result.exit_code})")
-                self._log_output(f"Error details: {result.stderr or 'No error details available'}")
-                self._log_output("This may be a fatal error. Please check device status.")
-                return False
-            
-        self._log_output("XOVI activated successfully. The launcher should be visible after UI restart.")
+            self._log_output("Hashtable rebuild failed: the hashtable file was not created")
+            return False
+        self._log_output("Hashtable rebuilt")
         return True
 
-    def _install_tripletap(self) -> bool:
-        """Install xovi-tripletap power button handler."""
-        self._log_output("Installing xovi-tripletap power button handler...")
-        
+    def check_xovi_status(self) -> Dict[str, Any]:
+        """Report whether xochitl runs with XOVI/AppLoad, and whether the crash fallback ran."""
+        result = self.network_service.execute_command(
+            f"echo ACTIVE=$(systemctl is-active xochitl); "
+            f"pid=$(pidof xochitl) && {{ "
+            f"grep -q '{XOVI_DIR}/xovi.so' /proc/$pid/maps && echo XOVI=1; "
+            f"grep -q 'appload.so' /proc/$pid/maps && echo APPLOAD=1; }}; "
+            f"[ -e {XOVI_DIR}/freemarkable/last-fallback ] && echo FALLBACK=1; "
+            f"echo SINCE=$(systemctl show xochitl -p ActiveEnterTimestampMonotonic --value); "
+            f"echo NOW=$(cut -d' ' -f1 /proc/uptime); true",
+            timeout=15)
+        values = dict(line.split("=", 1) for line in (result.stdout or "").splitlines() if "=" in line)
         try:
-            # Step 1: Download tripletap archive
-            self._log_output("Downloading xovi-tripletap archive...")
-            tripletap_url = self.download_urls['xovi_tripletap']
-            tripletap_filename = "xovi-tripletap-main.zip"
-            
-            file_item = self.file_service.download_file(tripletap_url, tripletap_filename)
-            self._log_output(f"Downloaded tripletap archive ({file_item.size} bytes)")
-            
-            # Step 2: Upload archive to device
-            tripletap_file = self.config.get_downloads_directory() / tripletap_filename
-            if not self.network_service.upload_file(tripletap_file, f'/home/root/{tripletap_filename}'):
-                self._log_output("Failed to upload tripletap archive")
-                return False
-            
-            # Step 3: Create installation directory and extract
-            self._log_output("Extracting tripletap archive...")
-            result = self.network_service.execute_command(f"""
-                cd /home/root
-                mkdir -p xovi-tripletap
-                unzip -q {tripletap_filename}
-                
-                # Move files from extracted directory to installation directory
-                if [ -d "xovi-tripletap-main" ]; then
-                    SOURCE_DIR="xovi-tripletap-main"
-                else
-                    # Fallback in case directory name is different
-                    SOURCE_DIR=$(find . -maxdepth 1 -name "*tripletap*" -type d | head -1)
-                fi
-                
-                if [ -n "$SOURCE_DIR" ] && [ -d "$SOURCE_DIR" ]; then
-                    cp "$SOURCE_DIR"/* xovi-tripletap/ 2>/dev/null || true
-                    rm -rf "$SOURCE_DIR"
-                    echo "Files extracted successfully"
-                else
-                    echo "Error: Could not find extracted directory"
-                    exit 1
-                fi
-            """)
-            
-            if not result.success:
-                self._log_output(f"Tripletap extraction failed: {result.stderr}")
-                return False
-            
-            # Step 4: Detect device architecture and select appropriate evtest binary
-            self._log_output("Setting up architecture-specific evtest binary...")
-            device_type = self.device.device_type if hasattr(self.device, 'device_type') else None
-            
-            if device_type and hasattr(device_type, 'architecture'):
-                if device_type.architecture == "aarch64":
-                    evtest_arch = "arm64"
-                else:
-                    evtest_arch = "arm32"  # Default for armv6l/armv7l
+            up_seconds = float(values.get("NOW", 0)) - int(values.get("SINCE", 0) or 0) / 1e6
+        except ValueError:
+            up_seconds = 0.0
+        return {"reachable": result.exit_code != -1,
+                "xochitl_running": values.get("ACTIVE") == "active",
+                "xovi_active": values.get("XOVI") == "1",
+                "appload_loaded": values.get("APPLOAD") == "1",
+                "fallback": values.get("FALLBACK") == "1",
+                "up_seconds": up_seconds}
+
+    def _activate_xovi(self) -> bool:
+        """Start XOVI and confirm xochitl stays up with XOVI and AppLoad loaded.
+
+        If an extension crashes xochitl, freeMarkable's fallback brings back the
+        stock UI (no reboot) and this reports why.
+        """
+        self._log_output("Starting XOVI (the reMarkable UI restarts)...")
+        # Run xovi/start detached on the tablet: it restarts xochitl, and an SSH
+        # session waiting on it can drop or hang. Progress is checked by polling.
+        fm = f"{XOVI_DIR}/freemarkable"
+        result = self.network_service.execute_command(
+            f"systemctl reset-failed xochitl 2>/dev/null; rm -f {fm}/start.out; "
+            f"nohup setsid {XOVI_DIR}/start > {fm}/start.out 2>&1 < /dev/null & echo launched",
+            timeout=30)
+        if "launched" not in (result.stdout or ""):
+            self._log_output("Could not launch xovi/start on the tablet")
+            if result.stderr.strip():
+                self._log_output(f"  {result.stderr.strip()}")
+            return False
+
+        status: Dict[str, Any] = {}
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            time.sleep(3)
+            status = self.check_xovi_status()
+            if not status["reachable"]:
+                self._log_output("Tablet not answering, reconnecting...")
+                time.sleep(3)
+                self.network_service.connect(force_reconnect=True)
+                continue
+            if status["fallback"]:
+                break
+            if status["xovi_active"] and status["up_seconds"] >= 15:
+                break
+
+        if hasattr(self, "activation_result"):
+            self.activation_result.update(xovi_active=bool(status.get("xovi_active")) and not status.get("fallback"),
+                                          appload_loaded=bool(status.get("appload_loaded")) and not status.get("fallback"))
+
+        if status.get("fallback"):
+            self._log_output("XOVI crashed the reMarkable UI; the stock UI was restored (no reboot).")
+            self._log_output("Most likely an extension does not support this reMarkable OS version yet. Details:")
+            log = self.network_service.execute_command(
+                f"tail -n 12 {XOVI_DIR}/freemarkable/fallback.log", timeout=15)
+            for line in (log.stdout or "").strip().splitlines():
+                self._log_output(f"  {line}")
+            return False
+
+        if status.get("xovi_active"):
+            if status.get("appload_loaded"):
+                self._log_output("XOVI is running and AppLoad is loaded - AppLoad is in the tablet's sidebar")
             else:
-                evtest_arch = "arm32"  # Safe default
-            
-            self._log_output(f"Using evtest binary for {evtest_arch} architecture")
-            
-            result = self.network_service.execute_command(f"""
-                cd /home/root/xovi-tripletap
-                
-                # Copy the correct evtest binary
-                cp evtest.{evtest_arch} evtest
-                chmod +x evtest
-                
-                # Set up other executable files
-                chmod +x main.sh
-                chmod +x enable.sh
-                chmod +x uninstall.sh
-                
-                # Create version file
-                echo "freeMarkable-integrated-$(date +%Y%m%d)" > version.txt
-                
-                echo "Tripletap files prepared successfully"
-            """)
-            
-            if not result.success:
-                self._log_output(f"Tripletap setup failed: {result.stderr}")
-                return False
-            
-            # Step 5: Modify main.sh to include ethernet fix functionality
-            self._log_output("Enhancing tripletap script with ethernet fix functionality...")
-            result = self.network_service.execute_command("""
-                cd /home/root/xovi-tripletap
-                
-                # Create enhanced main.sh with ethernet fix integration
-                cat > main.sh << 'MAIN_SCRIPT_EOF'
-#!/bin/bash
-
-# Enhanced xovi-tripletap main script with ethernet fix integration
-# This script detects triple power button presses and launches XOVI + ethernet fix
-
-DEVICE_FILE="/dev/input/event0"
-LOG_FILE="/tmp/xovi-tripletap.log"
-
-log_message() {
-    echo "$(date): $1" >> "$LOG_FILE"
-}
-
-apply_ethernet_fix() {
-    log_message "Applying robust USB ethernet fix with duplicate detection..."
-    
-    # Load the g_ether module if not already loaded
-    modprobe g_ether 2>/dev/null || log_message "g_ether module load failed (may already be loaded)"
-    
-    # Find all USB interfaces with the target IP 10.11.99.1
-    USB_INTERFACES_WITH_IP=$(ip addr show | grep -B2 '10.11.99.1' | grep -E '^[0-9]+: usb[0-9]+:' | cut -d: -f2 | tr -d ' ')
-    
-    if [ -n "$USB_INTERFACES_WITH_IP" ]; then
-        INTERFACE_COUNT=$(echo "$USB_INTERFACES_WITH_IP" | wc -l)
-        
-        if [ $INTERFACE_COUNT -gt 1 ]; then
-            log_message "Found duplicate IP 10.11.99.1 on $INTERFACE_COUNT USB interfaces - fixing..."
-            
-            # Keep the highest numbered USB interface (usually the active one)
-            KEEP_INTERFACE=$(echo "$USB_INTERFACES_WITH_IP" | sort -V | tail -n1)
-            log_message "Keeping interface: $KEEP_INTERFACE"
-            
-            # Remove IP from all other interfaces
-            for iface in $USB_INTERFACES_WITH_IP; do
-                if [ "$iface" != "$KEEP_INTERFACE" ]; then
-                    log_message "Removing duplicate IP from $iface"
-                    ip link set $iface down 2>/dev/null || true
-                    ip addr del 10.11.99.1/27 dev $iface 2>/dev/null || true
-                    log_message "Fixed: $iface interface down and IP removed"
-                fi
-            done
-            
-            # Ensure the kept interface is properly configured
-            ip link set $KEEP_INTERFACE up 2>/dev/null || log_message "Warning: Could not bring up $KEEP_INTERFACE"
-            log_message "Robust ethernet fix completed - using $KEEP_INTERFACE"
-            
-        else
-            log_message "Single USB interface $USB_INTERFACES_WITH_IP already has IP 10.11.99.1 - ensuring it's up"
-            ip link set $USB_INTERFACES_WITH_IP up 2>/dev/null || log_message "Warning: Could not bring up $USB_INTERFACES_WITH_IP"
-        fi
-    else
-        log_message "No USB interfaces found with IP 10.11.99.1 - configuring usb0"
-        # Fallback: configure usb0 if no interfaces have the IP
-        ip link set usb0 up 2>/dev/null || log_message "usb0 interface up failed"
-        ip addr add 10.11.99.1/27 dev usb0 2>/dev/null || log_message "IP configuration completed (may already exist)"
-        log_message "Fallback configuration applied to usb0"
-    fi
-    
-    # Additional check for conflicting network routes
-    CONFLICTING_ROUTES=$(ip route show | grep '10.11.99.0/27' | wc -l)
-    if [ $CONFLICTING_ROUTES -gt 1 ]; then
-        log_message "Warning: Found $CONFLICTING_ROUTES routes for USB network - manual cleanup may be needed"
-    fi
-    
-    log_message "Robust ethernet fix applied successfully"
-}
-
-launch_xovi() {
-    log_message "Triple-tap detected! Launching XOVI and applying ethernet fix..."
-    
-    # First apply the ethernet fix for improved connectivity
-    apply_ethernet_fix
-    
-    # Then launch XOVI as normal
-    /home/root/xovi/start 2>&1 | while read line; do
-        log_message "XOVI: $line"
-    done
-    
-    log_message "XOVI launch completed"
-}
-
-log_message "xovi-tripletap service started with ethernet fix integration"
-
-# Monitor power button events
-while true; do
-    if [ -c "$DEVICE_FILE" ]; then
-        # Use the system evtest binary with absolute path
-        /usr/bin/evtest "$DEVICE_FILE" 2>/dev/null | while read line; do
-            if echo "$line" | grep -q "KEY_POWER.*value 1"; then
-                # Power button pressed - start timing sequence
-                log_message "Power button press detected"
-                
-                # Simple triple-tap detection logic
-                count=1
-                start_time=$(date +%s)
-                
-                while [ $count -lt 3 ]; do
-                    # Wait for next event with timeout
-                    if read -t 2 next_line; then
-                        if echo "$next_line" | grep -q "KEY_POWER.*value 1"; then
-                            count=$((count + 1))
-                            log_message "Power button press $count detected"
-                        fi
-                    else
-                        # Timeout - reset
-                        break
-                    fi
-                done
-                
-                if [ $count -eq 3 ]; then
-                    current_time=$(date +%s)
-                    elapsed=$((current_time - start_time))
-                    
-                    if [ $elapsed -le 3 ]; then
-                        launch_xovi
-                        # Brief pause to prevent multiple detections
-                        sleep 5
-                    fi
-                fi
-            fi
-        done
-    else
-        log_message "Device file $DEVICE_FILE not found, retrying in 5 seconds..."
-        sleep 5
-    fi
-done
-MAIN_SCRIPT_EOF
-
-                chmod +x main.sh
-                echo "Enhanced main.sh script created with ethernet fix integration"
-            """)
-            
-            if not result.success:
-                self._log_output(f"Main script enhancement failed: {result.stderr}")
-                return False
-            
-            # Step 6: Install and enable the systemd service
-            self._log_output("Installing tripletap systemd service...")
-            result = self.network_service.execute_command("""
-                cd /home/root/xovi-tripletap
-                
-                # Check if we need to handle Paper Pro filesystem (remount for write access)
-                if grep -qE "reMarkable (Ferrari|Chiappa)" /proc/device-tree/model 2>/dev/null; then
-                    echo "Detected reMarkable Paper Pro family - remounting filesystem..."
-                    mount -o remount,rw /
-                    umount -R /etc || true
-                fi
-                
-                # Install systemd service
-                cp xovi-tripletap.service /etc/systemd/system/
-                
-                # Reload systemd and enable service
-                systemctl daemon-reload
-                systemctl enable xovi-tripletap --now
-                
-                echo "Tripletap service installed and started"
-            """)
-            
-            if not result.success:
-                self._log_output(f"Tripletap service installation failed: {result.stderr}")
-                return False
-            
-            # Step 7: Verify service is running
-            result = self.network_service.execute_command("systemctl is-active xovi-tripletap")
-            if result.success and "active" in result.stdout:
-                self._log_output("xovi-tripletap service is active and running")
-            else:
-                self._log_output("Warning: xovi-tripletap service may not be running properly")
-            
-            # Step 8: Cleanup
-            self.network_service.execute_command(f"rm -f /home/root/{tripletap_filename}")
-            
-            self._log_output("xovi-tripletap installation completed successfully!")
-            self._log_output("You can now triple-press the power button to launch XOVI with ethernet fix")
+                self._log_output("XOVI is running, but AppLoad did not load")
             return True
-            
+
+        self._log_output("XOVI did not start: xochitl is "
+                         + ("running without XOVI" if status.get("xochitl_running") else "not running"))
+        return False
+
+    def _enable_autostart(self) -> bool:
+        """Enable xovi-autostart.service so XOVI starts after every reboot (opt-in)."""
+        self._log_output("Enabling XOVI at boot (xovi-autostart.service)...")
+        fm = f"{XOVI_DIR}/freemarkable"
+        result = self._run_device(
+            f"rm -f {fm}/autostart-failures {fm}/disable-autostart && "
+            f"{fm}/persist-unit.sh install {fm}/xovi-autostart.service && "
+            f"systemctl is-enabled xovi-autostart.service && "
+            f"{fm}/persist-unit.sh status xovi-autostart.service",
+            "Enabling autostart")
+        if not result.success:
+            return False
+        if "not-persistent" in result.stdout:
+            self._log_output("Warning: autostart is enabled for now but was not saved to the root filesystem")
+            return False
+        self._log_output("XOVI will start after each reboot (until the next reMarkable OS update)")
+        return True
+
+    def _disable_autostart(self) -> None:
+        fm = f"{XOVI_DIR}/freemarkable"
+        self.network_service.execute_command(
+            f"[ -x {fm}/persist-unit.sh ] && {fm}/persist-unit.sh remove xovi-autostart.service")
+
+    def _install_tripletap(self) -> bool:
+        """Install xovi-tripletap: triple-press the power button to start XOVI."""
+        self._log_output("Installing xovi-tripletap power button handler...")
+
+        try:
+            url = self.download_urls['xovi_tripletap']
+            local_name = "xovi-tripletap-" + (Path(url).name or "main.zip")
+            local_zip = self.config.get_downloads_directory() / local_name
+            try:
+                file_item = self.file_service.download_file(url, local_name)
+                self._log_output(f"Downloaded {local_name} ({file_item.size} bytes)")
+            except Exception as e:
+                if not local_zip.exists():
+                    self._log_output(f"Could not download xovi-tripletap: {e}")
+                    return False
+                self._log_output(f"Download failed ({e}); using the cached copy")
+
+            self.network_service.execute_command(f"mkdir -p {REMOTE_STAGING}")
+            if not self._upload(local_zip, f"{REMOTE_STAGING}/xovi-tripletap.zip"):
+                return False
+            if not self._upload_device_scripts(["install-tripletap.sh"], REMOTE_STAGING):
+                return False
+
+            result = self._run_device(
+                f"bash {REMOTE_STAGING}/install-tripletap.sh {REMOTE_STAGING}/xovi-tripletap.zip",
+                "Installing xovi-tripletap")
+            if not result.success:
+                return False
+            self._log_output("Triple-press the power button to start XOVI after a reboot")
+            return True
+
         except Exception as e:
             self._log_output(f"Tripletap installation failed: {e}")
             return False
+
+    def _log_installation_summary(self) -> None:
+        r = getattr(self, "activation_result", {})
+
+        def state(value):
+            return {True: "yes", False: "FAILED", None: "not selected"}[value]
+
+        self._log_output("----- Installation summary -----")
+        self._log_output(f"XOVI active now:        {state(r.get('xovi_active'))}")
+        self._log_output(f"AppLoad loaded:         {state(r.get('appload_loaded'))}")
+        self._log_output(f"XOVI starts at boot:    {state(r.get('autostart'))}")
+        self._log_output(f"Triple-tap power button: {state(r.get('tripletap'))}")
     
+    def uninstall(self) -> bool:
+        """Remove XOVI, AppLoad, KOReader, triple-tap and the boot services."""
+        self._log_output("Uninstalling XOVI, AppLoad, KOReader and xovi-tripletap...")
+        self.network_service.execute_command(f"rm -rf {REMOTE_STAGING} && mkdir -p {REMOTE_STAGING}")
+        if not self._upload_device_scripts(["uninstall.sh", "persist-unit.sh"], REMOTE_STAGING):
+            return False
+        result = self._run_device(f"bash {REMOTE_STAGING}/uninstall.sh", "Uninstall", timeout=120)
+        self.network_service.execute_command(f"rm -rf {REMOTE_STAGING}")
+        return result.success
+
     def install_koreader_only(self) -> bool:
         """Install only KOReader without full XOVI setup."""
         try:
@@ -1286,7 +871,7 @@ MAIN_SCRIPT_EOF
             
             # Restart AppLoad to detect new application
             self._log_output("Restarting system to refresh AppLoad...")
-            result = self.network_service.execute_command("systemctl restart xochitl")
+            result = self.network_service.execute_command("systemctl reset-failed xochitl 2>/dev/null; systemctl restart xochitl")
             if not result.success:
                 self._log_output("System restart may have failed, but KOReader should be installed")
             
@@ -1418,7 +1003,7 @@ resource        qmldiff:literm.qmd
                 progress_callback("Restarting XOVI service...", 90)
             
             # Restart XOVI to load the new extension
-            self.network_service.execute_command("systemctl restart xochitl")
+            self.network_service.execute_command("systemctl reset-failed xochitl 2>/dev/null; systemctl restart xochitl")
             
             # Clean up temporary files
             try:
@@ -1441,64 +1026,6 @@ resource        qmldiff:literm.qmd
                 progress_callback(f"Installation failed: {str(e)}", 0)
             return False
     
-    def _final_configuration(self) -> bool:
-        """Perform final cleanup and restart xochitl to activate all components."""
-        self._log_output("Performing final cleanup and system restart...")
-        
-        try:
-            # Step 1: Cleanup installation files from device
-            self._log_output("Cleaning up installation files from device...")
-            
-            cleanup_script = """
-                rm -f /home/root/extensions.zip
-                rm -f /home/root/koreader-remarkable.zip
-                rm -f /home/root/appload.zip
-                echo "Cleanup complete."
-            """
-            
-            result = self.network_service.execute_command(cleanup_script)
-            
-            if not result.success:
-                self._log_output(f"Warning: Cleanup may have failed: {result.stderr}")
-                # Continue anyway - cleanup failure shouldn't stop final restart
-            else:
-                self._log_output("Final cleanup completed.")
-            
-            # Step 2: IMPORTANT - Attempt final restart (expected to fail with XOVI - this is normal!)
-            self._log_output("Performing final xochitl restart to activate all components...")
-            
-            restart_result = self.network_service.execute_command("systemctl restart xochitl")
-            
-            if not restart_result.success:
-                # Check for exit code -1 (timeout/connection failure)
-                if restart_result.exit_code == -1:
-                    self._log_output("Expected: Connection timeout during xochitl restart - this is normal")
-                    self._log_output("The device connection was lost during service restart (expected behavior)")
-                    self._log_output("IMPORTANT: XOVI requires a HARD REBOOT (power button) to fully activate")
-                    self._log_output("Installation is SUCCESSFUL - please reboot device with power button")
-                # Check for standard xochitl service failure (also expected with XOVI)
-                elif "failed" in restart_result.stderr.lower() or "job for xochitl.service failed" in restart_result.stderr.lower():
-                    self._log_output("Expected: xochitl service restart failed - this is normal with XOVI installation")
-                    self._log_output("CRITICAL: XOVI requires a HARD REBOOT to activate properly")
-                    self._log_output("Installation is SUCCESSFUL but device needs power button reboot")
-                else:
-                    # Truly unexpected error
-                    self._log_output(f"Unexpected restart error (exit code: {restart_result.exit_code}): {restart_result.stderr or 'No error details'}")
-                    self._log_output("Installation may still be successful - try a hard reboot")
-                
-                # Apply ethernet fix after restart attempt (connection may have been disrupted)
-                self._log_output("Re-applying USB ethernet fix to restore connection...")
-                self._apply_ethernet_safety_fix()
-                
-                # Installation is still successful - the hard reboot popup will handle the rest
-                return True
-            
-            self._log_output("Final restart completed successfully!")
-            return True
-            
-        except Exception as e:
-            self._log_output(f"Final configuration failed: {e}")
-            return False
 
 
 # Global installation service instance

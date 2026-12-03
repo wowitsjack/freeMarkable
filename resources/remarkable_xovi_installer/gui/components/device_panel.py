@@ -97,7 +97,7 @@ class DevicePanel(ctk.CTkFrame):
         self.ip_status_label = ctk.CTkLabel(
             self,
             text="✓",
-            text_color="green",
+            text_color=("#1e7e34", "#5cd65c"),
             width=20
         )
         self.ip_status_label.grid(row=1, column=2, padx=(2, 3), pady=2)
@@ -155,7 +155,7 @@ class DevicePanel(ctk.CTkFrame):
         self.connection_status_label = ctk.CTkLabel(
             controls_frame,
             text="● Disconnected",
-            text_color="red"
+            text_color=("#c0392b", "#ff6b6b")
         )
         self.connection_status_label.grid(row=0, column=1, padx=2, pady=2, sticky="w")
         
@@ -223,11 +223,11 @@ class DevicePanel(ctk.CTkFrame):
         result = self.validator.validate_ip_address(ip_address, allow_hostnames=True)
         
         if result.is_valid:
-            self.ip_status_label.configure(text="✓", text_color="green")
+            self.ip_status_label.configure(text="✓", text_color=("#1e7e34", "#5cd65c"))
             # Update device with new IP
             self._create_device()
         else:
-            self.ip_status_label.configure(text="✗", text_color="red")
+            self.ip_status_label.configure(text="✗", text_color=("#c0392b", "#ff6b6b"))
             # Show tooltip with error message
             self._set_tooltip(self.ip_status_label, result.message)
     
@@ -397,7 +397,7 @@ class DevicePanel(ctk.CTkFrame):
             self.logger.info(f"Device type detected: {device_type.display_name}")
         else:
             self.device_type_var.set("Detection failed")
-            self.device_type_display.configure(text_color="orange")
+            self.device_type_display.configure(text_color=("#b35900", "#ffa94d"))
     
     def _refresh_device_info(self) -> None:
         """Refresh device information display."""

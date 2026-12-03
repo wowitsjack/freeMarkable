@@ -139,3 +139,6 @@ temp/
 *.tmp
 *.zip
 freeMarkable-*.zip
+# freeMarkable runtime files
+.koreader_install_stage
+install.lock

@@ -12,12 +12,33 @@ from pathlib import Path
 from typing import Dict, Any, Optional, Union, TYPE_CHECKING
 from dataclasses import dataclass, asdict, field
 from enum import Enum
+from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from ..models.device import DeviceType
     
 # Import URL loader for dynamic URL loading
 from ..utils.url_loader import get_url_loader
+
+
+def _parse_device_type(value: Any) -> 'DeviceType':
+    """Turn a stored device type back into a DeviceType.
+
+    The config file stores the enum value, which JSON turns into a list such as
+    ["rMPP", "aarch64", "reMarkable Paper Pro"]. Also accepts the enum name
+    ("RMPP") or short name ("rMPP"), as used by REMARKABLE_DEVICE_TYPE.
+    """
+    from ..models.device import DeviceType
+
+    if isinstance(value, (list, tuple)):
+        return DeviceType(tuple(value))
+    if isinstance(value, str):
+        if value.upper() in DeviceType.__members__:
+            return DeviceType[value.upper()]
+        device_type = DeviceType.from_short_name(value)
+        if device_type:
+            return device_type
+    raise ValueError(f"Unknown device type: {value!r}")
 
 
 def _get_version_from_file() -> str:
@@ -80,27 +101,26 @@ class DownloadConfig:
         except Exception as e:
             # Fallback to hardcoded URLs if weblist loading fails
             logging.warning(f"Failed to load URLs from weblist, using fallback values: {e}")
-            self.xovi_extensions_url = "https://github.com/asivery/rm-xovi-extensions/releases/download/v16-14112025/extensions-arm32-testing.zip"
-            self.appload_url = "https://github.com/asivery/rm-appload/releases/download/v0.4.1/appload-arm32.zip"
-            self.xovi_binary_url = "https://github.com/asivery/xovi/releases/download/v0.3.1/xovi-arm32.so"
-            self.koreader_url = "https://github.com/koreader/koreader/releases/download/v2025.10/koreader-remarkable-v2025.10.zip"
-            self.xovi_tripletap_url = "https://github.com/rmitchellscott/xovi-tripletap/archive/refs/tags/v0.3.0.zip"
-            
-            # Fallback architecture-specific URL mappings
+            xovi = "https://github.com/asivery/rm-xovi-extensions/releases/download/pre-v20-08092026"
+            appload = "https://github.com/asivery/rm-appload/releases/download/v0.6.0"
+            koreader = "https://github.com/koreader/koreader/releases/download/v2026.07.1"
             self._url_mappings = {
                 "arm32": {
-                    "xovi_extensions": "https://github.com/asivery/rm-xovi-extensions/releases/download/v16-14112025/extensions-arm32-testing.zip",
-                    "appload": "https://github.com/asivery/rm-appload/releases/download/v0.4.1/appload-arm32.zip",
-                    "xovi_binary": "https://github.com/asivery/xovi/releases/download/v0.3.1/xovi-arm32.so",
-                    "koreader": "https://github.com/koreader/koreader/releases/download/v2025.10/koreader-remarkable-v2025.10.zip"
+                    "xovi_extensions": f"{xovi}/xovi-arm32.tar.gz",
+                    "appload": f"{appload}/appload-arm32.tar.gz",
+                    "koreader": f"{koreader}/koreader-remarkable-v2026.07.1.zip",
                 },
                 "aarch64": {
-                    "xovi_extensions": "https://github.com/asivery/rm-xovi-extensions/releases/download/v16-14112025/extensions-aarch64.zip",
-                    "appload": "https://github.com/asivery/rm-appload/releases/download/v0.4.1/appload-aarch64.zip",
-                    "xovi_binary": "https://github.com/asivery/xovi/releases/download/v0.3.1/xovi-aarch64.so",
-                    "koreader": "https://github.com/koreader/koreader/releases/download/v2025.10/koreader-remarkable-aarch64-v2025.10.zip"
-                }
+                    "xovi_extensions": f"{xovi}/xovi-aarch64.tar.gz",
+                    "appload": f"{appload}/appload-aarch64.tar.gz",
+                    "koreader": f"{koreader}/koreader-remarkable-aarch64-v2026.07.1.zip",
+                },
             }
+            self.xovi_extensions_url = self._url_mappings["arm32"]["xovi_extensions"]
+            self.appload_url = self._url_mappings["arm32"]["appload"]
+            self.xovi_binary_url = ""
+            self.koreader_url = self._url_mappings["arm32"]["koreader"]
+            self.xovi_tripletap_url = "https://github.com/rmitchellscott/xovi-tripletap/archive/refs/tags/v1.1.1.zip"
     
     # Default URLs (will be populated dynamically in __post_init__)
     xovi_extensions_url: str = ""
@@ -149,41 +169,10 @@ class DownloadConfig:
         return getattr(self, f"{component}_url", "")
     
     def get_filename_for_architecture(self, component: str, device_type: Optional[Any] = None) -> str:
-        """
-        Get the appropriate filename for a component based on device architecture.
-        
-        Args:
-            component: Component name (xovi_extensions, appload, xovi_binary, koreader)
-            device_type: Device type to determine architecture
-            
-        Returns:
-            Filename for the component matching the device architecture
-        """
-        is_paper_pro = False
-        if device_type:
-            if hasattr(device_type, 'architecture'):
-                is_paper_pro = device_type.architecture == "aarch64"
-            elif hasattr(device_type, 'value'):
-                is_paper_pro = device_type.value == "rMPP"
-        
-        if not is_paper_pro:
-            # Default 32-bit ARM filenames
-            filename_map = {
-                "xovi_extensions": "extensions-arm32-testing.zip",
-                "appload": "appload-arm32.zip",
-                "xovi_binary": "xovi-arm32.so",
-                "koreader": "koreader-remarkable-v2025.10.zip"
-            }
-        else:
-            # 64-bit aarch64 filenames for Paper Pro
-            filename_map = {
-                "xovi_extensions": "extensions-aarch64.zip",
-                "appload": "appload-aarch64.zip",
-                "xovi_binary": "xovi-aarch64.so",
-                "koreader": "koreader-remarkable-aarch64-v2025.10.zip"
-            }
-        
-        return filename_map.get(component, f"{component}.zip")
+        """Local filename for a component: the file name in its download URL."""
+        url = self.get_url_for_architecture(component, device_type)
+        name = Path(urlparse(url).path).name if url else ""
+        return name or f"{component}.download"
 
 
 @dataclass
@@ -209,6 +198,7 @@ class InstallationConfig:
     create_backup: bool = True
     skip_confirmation: bool = False
     enable_tripletap: bool = False  # Disabled by default as per script
+    enable_autostart: bool = False  # Opt-in: XOVI upstream advises against starting at boot
     cleanup_downloads: bool = True
     verify_installation: bool = True
     
@@ -286,8 +276,7 @@ class AppConfig:
         if env_device_type := os.getenv("REMARKABLE_DEVICE_TYPE"):
             try:
                 # Import DeviceType here to avoid circular imports
-                from ..models.device import DeviceType
-                self.device.device_type = DeviceType(env_device_type.upper())
+                self.device.device_type = _parse_device_type(env_device_type)
             except (ValueError, ImportError):
                 logging.warning(f"Invalid device type in environment: {env_device_type}")
         
@@ -428,8 +417,7 @@ class AppConfig:
         if device_type_str := config_dict.get('device', {}).get('device_type'):
             try:
                 # Import DeviceType here to avoid circular imports
-                from ..models.device import DeviceType
-                config_dict['device']['device_type'] = DeviceType(device_type_str)
+                config_dict['device']['device_type'] = _parse_device_type(device_type_str)
             except (ValueError, ImportError):
                 logging.warning(f"Invalid device type in config: {device_type_str}")
                 config_dict['device']['device_type'] = None

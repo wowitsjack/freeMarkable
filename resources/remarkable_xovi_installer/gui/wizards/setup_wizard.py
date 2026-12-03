@@ -9,6 +9,7 @@ beginner-friendly step-by-step flow for first-time users.
 import tkinter as tk
 from typing import Optional, Callable, Dict, Any, List
 import customtkinter as ctk
+from ..window_utils import setup_dialog
 import threading
 from enum import Enum
 
@@ -91,28 +92,8 @@ class SetupWizard:
         self.wizard_window = ctk.CTkToplevel(self.parent)
         self.wizard_window.title("freeMarkable - Setup Wizard")
         
-        # Get screen dimensions for responsive sizing
-        screen_width = self.wizard_window.winfo_screenwidth()
-        screen_height = self.wizard_window.winfo_screenheight()
-        
-        # Set minimum size and calculate preferred size
-        min_width, min_height = 600, 400
-        pref_width = min(800, int(screen_width * 0.8))
-        pref_height = min(600, int(screen_height * 0.8))
-        
-        self.wizard_window.geometry(f"{pref_width}x{pref_height}")
-        self.wizard_window.minsize(min_width, min_height)
-        self.wizard_window.resizable(True, True)
-        
-        # Center the window
-        self.wizard_window.update_idletasks()
-        x = (screen_width // 2) - (pref_width // 2)
-        y = (screen_height // 2) - (pref_height // 2)
-        self.wizard_window.geometry(f"{pref_width}x{pref_height}+{x}+{y}")
-        
-        # Make it modal
-        self.wizard_window.transient(self.parent)
-        self.wizard_window.grab_set()
+        setup_dialog(self.wizard_window, self.parent, 800, 600, resizable=True)
+        self.wizard_window.minsize(600, 400)
         
         # Handle window close
         self.wizard_window.protocol("WM_DELETE_WINDOW", self._on_cancel)
@@ -577,7 +558,7 @@ class SetupWizard:
             ready_frame,
             text="✅ Ready to Complete Setup",
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="green"
+            text_color=("#1e7e34", "#5cd65c")
         )
         ready_title.grid(row=0, column=0, padx=15, pady=(15, 5), sticky="w")
         
@@ -805,7 +786,7 @@ class SetupWizard:
         if not ip_address or not ssh_password:
             self.step_widgets["test_status"].configure(
                 text="❌ Please go back and enter connection details",
-                text_color="red"
+                text_color=("#c0392b", "#ff6b6b")
             )
             return
         
@@ -813,7 +794,7 @@ class SetupWizard:
         self.step_widgets["test_button"].configure(state="disabled", text="Testing...")
         self.step_widgets["test_status"].configure(
             text="🔄 Testing connection...",
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         )
         
         # Test in background thread
@@ -845,7 +826,7 @@ class SetupWizard:
         if success and self.device:
             self.step_widgets["test_status"].configure(
                 text="✅ Connection successful!",
-                text_color="green"
+                text_color=("#1e7e34", "#5cd65c")
             )
             
             # Show device info
@@ -867,7 +848,7 @@ class SetupWizard:
             
             self.step_widgets["test_status"].configure(
                 text=error_msg,
-                text_color="red"
+                text_color=("#c0392b", "#ff6b6b")
             )
             self.step_widgets["device_info_frame"].grid_remove()
         

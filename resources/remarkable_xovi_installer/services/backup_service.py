@@ -6,6 +6,7 @@ backup listing and management, full system restore capability, and backup valida
 """
 
 import os
+import shutil
 import time
 import logging
 import tarfile
@@ -287,14 +288,21 @@ cat > /home/root/{backup_name}/restore.sh << 'RESTORE_EOF'
 echo 'Starting KOReader/XOVI removal and system restore...'
 
 # Stop XOVI if running (ONLY used in restore script, not during live backup)
-if [[ -f /home/root/xovi/stop ]]; then
+if [[ -x /home/root/xovi/stock ]]; then
+    /home/root/xovi/stock 2>/dev/null || true
+elif [[ -f /home/root/xovi/stop ]]; then
     cd /home/root/xovi && ./stop 2>/dev/null || true
 fi
 
-# Stop and remove xovi-tripletap service
-systemctl stop xovi-tripletap 2>/dev/null || true
-systemctl disable xovi-tripletap 2>/dev/null || true
-rm -f /etc/systemd/system/xovi-tripletap.service 2>/dev/null || true
+# Stop and remove the boot services (also from the root filesystem on the Paper Pro)
+for unit in xovi-tripletap.service xovi-autostart.service; do
+    systemctl stop "$unit" 2>/dev/null || true
+    systemctl disable "$unit" 2>/dev/null || true
+    if [[ -x /home/root/xovi/freemarkable/persist-unit.sh ]]; then
+        /home/root/xovi/freemarkable/persist-unit.sh remove "$unit" 2>/dev/null || true
+    fi
+    rm -f "/etc/systemd/system/$unit" 2>/dev/null || true
+done
 
 # Remove XOVI completely
 rm -rf /home/root/xovi 2>/dev/null || true
@@ -479,7 +487,10 @@ echo 'Backup creation completed successfully'
         backup_dir.mkdir(exist_ok=True)
         final_path = backup_dir / f"{backup_name}.tar.gz"
         
-        local_archive.rename(final_path)
+        # The temp dir is often on a different filesystem (tmpfs), where
+        # Path.rename fails with "Invalid cross-device link".
+        shutil.move(str(local_archive), str(final_path))
+        shutil.rmtree(temp_dir, ignore_errors=True)
         
         self._log_output(f"Local backup archive created: {final_path}")
         return final_path

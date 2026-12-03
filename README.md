@@ -1,7 +1,5 @@
 # freeMarkable Revived
 
-[![Download](https://img.shields.io/badge/Download-v1.1.1b-blue?style=for-the-badge)](https://github.com/wowitsjack/freeMarkable/releases/download/v1.1.1b/freeMarkable-v1.1.1b.zip)
-
 Support for Remarkable PaperPro has been repaired
 
 **Big thanks to [@BSkando](https://github.com/BSkando) and [@eyeplum](https://github.com/eyeplum) for bringing this project back to life!**
@@ -61,6 +59,15 @@ Please only use this software with a USB cable, WiFi use is not recommended.
 chmod +x launch.sh
 ./launch.sh
 ```
+`launch.sh` keeps its Python packages in `.venv` next to it, so it also works on
+distributions that block system-wide `pip install` (Arch, Debian 12+, Fedora).
+You need Tk for Python (`sudo pacman -S tk`, `sudo apt install python3-tk`).
+
+**Wayland:** the UI runs through XWayland and scales itself to your monitor
+(Hyprland with `xwayland:force_zero_scaling`, or `Xft.dpi` on KDE/GNOME).
+Dialogs open as floating windows. To pick the size yourself:
+`FREEMARKABLE_SCALE=1.5 ./launch.sh`. The window class is `freeMarkable`,
+for window rules.
 
 ### Windows Users
 ```cmd
@@ -149,7 +156,7 @@ freeMarkable now includes optional support for **XOVI Triple-Tap Launch** - a po
 - **Optional Installation**: Can be enabled during XOVI installation or added later
 
 ### Usage
-1. **During Installation**: Check the "Enable Triple-Tap Launch" option in the GUI or use `--enable-tripletap` flag in CLI
+1. **During Installation**: Check "Install xovi-tripletap" in the GUI (on by default) or use the `--enable-tripletap` flag in CLI
 2. **Triple-Press Power**: Press the power button three times quickly to launch XOVI
 
 ### Requirements
@@ -166,6 +173,33 @@ python resources/main.py --launcher-only --enable-tripletap
 ```
 
 ## Recent Updates
+
+**v1.2.0**: XOVI that actually starts, and a safe reinstall
+- **Current packages**: installs the upstream XOVI bundle (xovi.so, `xovi/start`,
+  `xovi/stock`, `xovi/rebuild_hashtable`), AppLoad 0.6.0 and KOReader 2026.07.1.
+  The old pinned AppLoad 0.4.1 crashed the UI on reMarkable OS 3.29 and the
+  tablet rebooted, so AppLoad never appeared.
+- **Verified activation**: the installer starts XOVI and checks that the UI is
+  running with XOVI and AppLoad loaded, instead of asking for a "hard reboot".
+- **Crash fallback**: if an extension crashes the UI, the stock UI comes back
+  without a reboot and the reason goes to `/home/root/xovi/freemarkable/fallback.log`.
+- **XOVI after a reboot**: XOVI is tethered by design and stops on reboot.
+  Triple-tap (v1.1.1, recommended) starts it with the power button. On the
+  Paper Pro its service is now kept across reboots (it used to vanish because
+  `/etc` is a tmpfs overlay there). Starting XOVI automatically at boot is
+  opt-in (`--enable-autostart`), because the XOVI developers advise against it.
+- **Reinstall** removes the previous installation first and keeps KOReader's
+  settings and history.
+- **No reboot mid-install**: the reMarkable UI may start only 4 times in 10
+  minutes, and one more start reboots the tablet. An install restarts it
+  several times, so freeMarkable resets that counter before each restart. It
+  also refuses to run two installs at once (for example the GUI and the CLI).
+- **Fixes**: backups to another filesystem (`Invalid cross-device link`),
+  saved device type not loading, BusyBox `head -1` errors, TLS certificate
+  checks re-enabled.
+- **Linux/Wayland UI**: HiDPI scaling, floating centered dialogs, readable
+  colours in dark mode, `launch.sh` uses a virtual environment.
+
 
 **v1.0.13**: XOVI Triple-Tap Launch Integration
 - **New Feature**: Added optional XOVI triple-tap launch support via power button

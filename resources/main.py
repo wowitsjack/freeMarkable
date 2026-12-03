@@ -71,14 +71,15 @@ def check_macos_compatibility():
 # Perform compatibility check before other imports
 check_macos_compatibility()
 
-# SSL imports for macOS compatibility
+# Python on macOS often has no CA bundle; use certifi's when it is installed.
+# (Certificate verification stays on: downloads are installed on the tablet as root.)
 try:
     import ssl
     import certifi
-    # Create default SSL context for macOS
-    ssl._create_default_https_context = ssl._create_unverified_context
+    ssl._create_default_https_context = lambda *a, **kw: ssl.create_default_context(
+        cafile=certifi.where())
 except ImportError:
-    pass  # SSL modules not available, will be handled by individual services
+    pass
 
 # Import core modules
 from remarkable_xovi_installer.config.settings import (
@@ -480,7 +481,12 @@ class XOVIInstallerApp:
             # Import GUI components
             from remarkable_xovi_installer.gui.main_window import MainWindow
             from remarkable_xovi_installer.gui.components.preflight_dialog import show_preflight_checklist
+            from remarkable_xovi_installer.gui.window_utils import apply_display_scaling
             import customtkinter as ctk
+            
+            # Must run before the first window: on Wayland/XWayland with native
+            # scaling, Tk apps otherwise come out too small.
+            apply_display_scaling()
             
             self.logger.info("Starting GUI mode")
             self.gui_mode = True
@@ -633,6 +639,11 @@ Installation Types:
         action='store_true',
         help='Enable xovi-tripletap power button handler (triple-press to launch XOVI)'
     )
+    install_group.add_argument(
+        '--enable-autostart',
+        action='store_true',
+        help='Start XOVI automatically after every reboot (not recommended by the XOVI developers)'
+    )
     
     # Custom package installation
     install_group.add_argument(
@@ -717,6 +728,8 @@ def main() -> int:
         
         if args.enable_tripletap:
             app.config.installation.enable_tripletap = True
+        
+        app.config.installation.enable_autostart = bool(args.enable_autostart)
         
         # Update device configuration
         app.update_device_config(args.ip, args.password, args.device_type)

@@ -8,6 +8,7 @@ connection management, and organized functionality sections.
 import tkinter as tk
 from typing import Optional, Callable, Dict, Any
 import customtkinter as ctk
+from .window_utils import setup_dialog, apply_display_scaling, configure_root, APP_CLASS_NAME
 from pathlib import Path
 import threading
 import logging
@@ -53,10 +54,13 @@ class MainWindow:
         self._initialize_core_services()
         
         # Create main window with reasonable default size for standard scaling
-        self.root = ctk.CTk()
+        # className sets the X11 WM_CLASS, so compositor window rules can match "freeMarkable"
+        apply_display_scaling()
+        self.root = ctk.CTk(className=APP_CLASS_NAME)
+        configure_root(self.root)
         self.root.title(self.config.app_name)
-        self.root.geometry("800x700")   # Reasonable size for standard displays
-        self.root.minsize(700, 600)     # Reasonable minimum size
+        self.root.geometry("900x760")
+        self.root.minsize(700, 560)
         
         # Force the window to be resizable and ensure it takes the geometry
         self.root.resizable(True, True)
@@ -294,7 +298,7 @@ class MainWindow:
             status_frame,
             text="● Disconnected",
             font=ctk.CTkFont(size=12),
-            text_color="red"
+            text_color=("#c0392b", "#ff6b6b")
         )
         self.connection_status.grid(row=0, column=0, padx=10, pady=5)
     
@@ -321,37 +325,37 @@ class MainWindow:
             install_frame,
             text="📦 Full Install\n(XOVI + AppLoad + KOReader)",
             command=lambda: self._show_install_prompt("full"),
-            width=90,
-            height=40,
-            font=ctk.CTkFont(size=9, weight="bold")
+            width=170,
+            height=54,
+            font=ctk.CTkFont(size=12, weight="bold")
         )
-        self.full_install_button.grid(row=1, column=0, padx=5, pady=3)
+        self.full_install_button.grid(row=1, column=0, padx=8, pady=(3, 10), sticky="ew")
         
         # Launcher only option
         self.launcher_install_button = ctk.CTkButton(
             install_frame,
             text="🔧 Launcher Only\n(XOVI + AppLoad)",
             command=lambda: self._show_install_prompt("launcher"),
-            width=90,
-            height=40,
-            font=ctk.CTkFont(size=9, weight="bold"),
+            width=170,
+            height=54,
+            font=ctk.CTkFont(size=12, weight="bold"),
             fg_color="gray",
             hover_color="#606060"
         )
-        self.launcher_install_button.grid(row=1, column=1, padx=5, pady=3)
+        self.launcher_install_button.grid(row=1, column=1, padx=8, pady=(3, 10), sticky="ew")
         
         # Uninstall option
         self.uninstall_button = ctk.CTkButton(
             install_frame,
             text="🗑️ Uninstall\n(Remove XOVI)",
             command=lambda: self._uninstall_with_connect(),
-            width=90,
-            height=40,
-            font=ctk.CTkFont(size=9, weight="bold"),
+            width=170,
+            height=54,
+            font=ctk.CTkFont(size=12, weight="bold"),
             fg_color="#8b2635",
             hover_color="#6b1c28"
         )
-        self.uninstall_button.grid(row=1, column=2, padx=5, pady=3)
+        self.uninstall_button.grid(row=1, column=2, padx=8, pady=(3, 10), sticky="ew")
         
         # Quick backup button
         ctk.CTkButton(
@@ -588,18 +592,7 @@ class MainWindow:
         # Create confirmation dialog
         dialog = ctk.CTkToplevel(self.root)
         dialog.title(f"Confirm {info['title']}")
-        dialog.geometry("500x650")
-        dialog.resizable(False, False)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (500 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (650 // 2)
-        dialog.geometry(f"500x650+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self.root)
-        dialog.grab_set()
+        setup_dialog(dialog, self.root, 500, 650, resizable=True)
         
         # Create scrollable content
         content_frame = ctk.CTkScrollableFrame(dialog)
@@ -656,7 +649,7 @@ class MainWindow:
                 text=benefit,
                 font=ctk.CTkFont(size=12),
                 justify="left",
-                text_color="green"
+                text_color=("#1e7e34", "#5cd65c")
             ).pack(anchor="w", padx=20, pady=2)
         
         # Installation details
@@ -685,7 +678,7 @@ class MainWindow:
             details_frame,
             text="💾 Automatic backup will be created",
             font=ctk.CTkFont(size=12),
-            text_color="blue"
+            text_color=("#1a5fb4", "#78aeed")
         ).pack(anchor="w", padx=20, pady=(2, 15))
         
         # Warning section
@@ -696,7 +689,7 @@ class MainWindow:
             warning_frame,
             text="⚠️ Important Notes:",
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         ).pack(anchor="w", padx=15, pady=(15, 10))
         
         warnings = [
@@ -724,11 +717,28 @@ class MainWindow:
             font=ctk.CTkFont(size=14, weight="bold")
         ).pack(anchor="w", padx=15, pady=(15, 10))
         
+        # Autostart checkbox
+        self.autostart_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            options_frame,
+            text="Start XOVI automatically after every reboot (not recommended)",
+            variable=self.autostart_var
+        ).pack(anchor="w", padx=20, pady=(0, 5))
+        ctk.CTkLabel(
+            options_frame,
+            text="• The XOVI developers advise against this. If enabled, it gives up after two "
+                 "failed boots, and a crash returns to the stock UI instead of rebooting.",
+            font=ctk.CTkFont(size=11),
+            text_color="gray",
+            justify="left",
+            wraplength=380
+        ).pack(anchor="w", padx=35, pady=(0, 10))
+        
         # Tripletap checkbox
-        self.tripletap_var = tk.BooleanVar(value=False)
+        self.tripletap_var = tk.BooleanVar(value=True)
         tripletap_checkbox = ctk.CTkCheckBox(
             options_frame,
-            text="Enable xovi-tripletap (Power button launcher)",
+            text="Install xovi-tripletap (recommended)",
             variable=self.tripletap_var
         )
         tripletap_checkbox.pack(anchor="w", padx=20, pady=(0, 5))
@@ -736,7 +746,7 @@ class MainWindow:
         # Tripletap description
         ctk.CTkLabel(
             options_frame,
-            text="• Triple-press power button to launch XOVI",
+            text="• XOVI stops when the tablet reboots; triple-press the power button to start it again",
             font=ctk.CTkFont(size=11),
             text_color="gray"
         ).pack(anchor="w", padx=35, pady=(0, 10))
@@ -750,7 +760,7 @@ class MainWindow:
                 custom_info_frame,
                 text="💡 Advanced Feature Available",
                 font=ctk.CTkFont(size=12, weight="bold"),
-                text_color="blue"
+                text_color=("#1a5fb4", "#78aeed")
             ).pack(anchor="w", padx=15, pady=(15, 5))
             
             ctk.CTkLabel(
@@ -768,8 +778,9 @@ class MainWindow:
         button_frame.pack(fill="x", pady=(10, 0))
         
         def proceed_install():
-            # Get tripletap preference
+            # Get tripletap / autostart preferences
             enable_tripletap = self.tripletap_var.get()
+            self.autostart_choice = self.autostart_var.get()
             
             # Get custom package info if this is a full install
             custom_package_path = None
@@ -1042,18 +1053,7 @@ class MainWindow:
         """Open connection settings dialog."""
         settings_dialog = ctk.CTkToplevel(self.root)
         settings_dialog.title("Connection Settings")
-        settings_dialog.geometry("400x300")
-        settings_dialog.resizable(False, False)
-        
-        # Center the dialog
-        settings_dialog.update_idletasks()
-        x = (settings_dialog.winfo_screenwidth() // 2) - (400 // 2)
-        y = (settings_dialog.winfo_screenheight() // 2) - (300 // 2)
-        settings_dialog.geometry(f"400x300+{x}+{y}")
-        
-        # Make it modal
-        settings_dialog.transient(self.root)
-        settings_dialog.grab_set()
+        setup_dialog(settings_dialog, self.root, 400, 300, resizable=True)
         
         # Create content
         content_frame = ctk.CTkFrame(settings_dialog)
@@ -1343,18 +1343,7 @@ class MainWindow:
             # Show confirmation dialog for running operations
             dialog = ctk.CTkToplevel(self.root)
             dialog.title("Confirm Exit")
-            dialog.geometry("350x200")
-            dialog.resizable(False, False)
-            
-            # Center the dialog
-            dialog.update_idletasks()
-            x = (dialog.winfo_screenwidth() // 2) - (350 // 2)
-            y = (dialog.winfo_screenheight() // 2) - (200 // 2)
-            dialog.geometry(f"350x200+{x}+{y}")
-            
-            # Make it modal
-            dialog.transient(self.root)
-            dialog.grab_set()
+            setup_dialog(dialog, self.root, 350, 200, resizable=True)
             
             content_frame = ctk.CTkFrame(dialog)
             content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -1363,7 +1352,7 @@ class MainWindow:
                 content_frame,
                 text="Operation in Progress",
                 font=ctk.CTkFont(size=14, weight="bold"),
-                text_color="orange"
+                text_color=("#b35900", "#ffa94d")
             )
             title_label.pack(pady=(0, 10))
             
@@ -1431,8 +1420,9 @@ class MainWindow:
                 from ..services.installation_service import get_installation_service, InstallationType
                 installation_service = get_installation_service()
                 
-                # Set tripletap preference
+                # Set tripletap / autostart preferences
                 installation_service.config.installation.enable_tripletap = enable_tripletap
+                installation_service.config.installation.enable_autostart = getattr(self, "autostart_choice", False)
                 
                 # Set up progress callbacks with proper variable capture
                 def progress_callback(progress):
@@ -1484,8 +1474,9 @@ class MainWindow:
                 from ..services.installation_service import get_installation_service, InstallationType
                 installation_service = get_installation_service()
                 
-                # Set tripletap preference
+                # Set tripletap / autostart preferences
                 installation_service.config.installation.enable_tripletap = enable_tripletap
+                installation_service.config.installation.enable_autostart = getattr(self, "autostart_choice", False)
                 
                 # Set up progress callbacks with proper variable capture
                 def progress_callback(progress):
@@ -1653,18 +1644,7 @@ class MainWindow:
         def show_uninstall_confirmation():
             dialog = ctk.CTkToplevel(self.root)
             dialog.title("Confirm Uninstallation")
-            dialog.geometry("400x250")
-            dialog.resizable(False, False)
-            
-            # Center the dialog
-            dialog.update_idletasks()
-            x = (dialog.winfo_screenwidth() // 2) - (400 // 2)
-            y = (dialog.winfo_screenheight() // 2) - (250 // 2)
-            dialog.geometry(f"400x250+{x}+{y}")
-            
-            # Make it modal
-            dialog.transient(self.root)
-            dialog.grab_set()
+            setup_dialog(dialog, self.root, 400, 250, resizable=True)
             
             content_frame = ctk.CTkFrame(dialog)
             content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -1673,7 +1653,7 @@ class MainWindow:
                 content_frame,
                 text="Confirm Uninstallation",
                 font=ctk.CTkFont(size=16, weight="bold"),
-                text_color="red"
+                text_color=("#c0392b", "#ff6b6b")
             )
             title_label.pack(pady=(0, 15))
             
@@ -1704,201 +1684,68 @@ class MainWindow:
         show_uninstall_confirmation()
     
     def _show_hard_reboot_popup(self) -> None:
-        """Show critical hard reboot warning popup after installation."""
+        """Show what the installer verified on the tablet after an installation."""
+        result = {}
+        try:
+            from ..services.installation_service import get_installation_service
+            result = dict(get_installation_service().activation_result or {})
+        except Exception:
+            pass
+
         dialog = ctk.CTkToplevel(self.root)
-        dialog.title("Installation Complete!")
-        dialog.geometry("600x500")
-        dialog.resizable(True, True)
-        dialog.minsize(500, 400)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (600 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (500 // 2)
-        dialog.geometry(f"600x500+{x}+{y}")
-        
-        # Make it modal and force it to stay on top
-        dialog.transient(self.root)
-        dialog.grab_set()
-        dialog.lift()
-        dialog.focus_force()
-        
-        # Configure scrollable frame
-        content_frame = ctk.CTkScrollableFrame(dialog)
-        content_frame.pack(fill="both", expand=True, padx=20, pady=20)
-        
-        # Success title
-        title_label = ctk.CTkLabel(
-            content_frame,
-            text="🎉 INSTALLATION COMPLETED SUCCESSFULLY! 🎉",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color="#44ff44"
-        )
-        title_label.pack(pady=(10, 20))
-        
-        # Main success message
-        success_label = ctk.CTkLabel(
-            content_frame,
-            text="Your XOVI installation is complete and ready to use!\n\nIn most cases, your device should work normally now.",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            justify="center"
-        )
-        success_label.pack(pady=(0, 15))
-        
-        # Triple-tap launch instructions
-        tripletap_frame = ctk.CTkFrame(content_frame)
-        tripletap_frame.pack(fill="x", padx=10, pady=(0, 15))
-        
+        dialog.title("Installation Complete")
+        setup_dialog(dialog, self.root, 560, 470, resizable=True)
+
+        content = ctk.CTkFrame(dialog, fg_color="transparent")
+        content.pack(fill="both", expand=True, padx=24, pady=20)
+
+        xovi_ok = bool(result.get("xovi_active"))
         ctk.CTkLabel(
-            tripletap_frame,
-            text="🚀 LAUNCH XOVI AFTER REBOOT:",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#44ff44"
-        ).pack(pady=(15, 5))
-        
-        ctk.CTkLabel(
-            tripletap_frame,
-            text="Press the POWER BUTTON 3 times rapidly to launch XOVI",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            text_color="#88ff88"
-        ).pack(pady=(0, 3))
-        
-        ctk.CTkLabel(
-            tripletap_frame,
-            text="(This may take a few attempts to get the timing right)",
-            font=ctk.CTkFont(size=11),
-            text_color="gray"
-        ).pack(pady=(0, 15))
-        
-        # Step-by-step instructions frame (only if needed)
-        instructions_frame = ctk.CTkFrame(content_frame)
-        instructions_frame.pack(fill="x", padx=10, pady=(0, 15))
-        
-        ctk.CTkLabel(
-            instructions_frame,
-            text="HARD REBOOT STEPS (Only if device is stuck):",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#ff8844"
-        ).pack(pady=(15, 10))
-        
-        # Step 1
-        step1_frame = ctk.CTkFrame(instructions_frame, fg_color="transparent")
-        step1_frame.pack(fill="x", padx=15, pady=2)
-        
-        ctk.CTkLabel(
-            step1_frame,
-            text="1. PRESS the power button ONCE (short press)",
-            font=ctk.CTkFont(size=11)
-        ).pack(anchor="w")
-        
-        # Step 2
-        step2_frame = ctk.CTkFrame(instructions_frame, fg_color="transparent")
-        step2_frame.pack(fill="x", padx=15, pady=2)
-        
-        ctk.CTkLabel(
-            step2_frame,
-            text="2. Then PRESS AND HOLD the power button until device shuts off",
-            font=ctk.CTkFont(size=11)
-        ).pack(anchor="w")
-        
-        # Step 3
-        step3_frame = ctk.CTkFrame(instructions_frame, fg_color="transparent")
-        step3_frame.pack(fill="x", padx=15, pady=(2, 15))
-        
-        ctk.CTkLabel(
-            step3_frame,
-            text="3. Press power button again to turn device back on",
-            font=ctk.CTkFont(size=11)
-        ).pack(anchor="w")
-        
-        # Conditional hard reboot warning
-        reboot_warning_frame = ctk.CTkFrame(content_frame)
-        reboot_warning_frame.pack(fill="x", padx=10, pady=(0, 15))
-        
-        ctk.CTkLabel(
-            reboot_warning_frame,
-            text="⚠️ ONLY IF YOUR DEVICE GETS STUCK ⚠️",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="#ff8844"
-        ).pack(pady=(15, 5))
-        
-        ctk.CTkLabel(
-            reboot_warning_frame,
-            text="If your device appears stuck in a starting loop or doesn't respond normally,\nTHEN perform a hard reboot using the power button steps above.\n\nFor most users, the device should work fine without a hard reboot.",
-            font=ctk.CTkFont(size=12),
-            justify="center",
-            text_color="gray"
-        ).pack(pady=(0, 15))
-        
-        # Confirmation checkbox
-        self.installation_understood = tk.BooleanVar(value=False)
-        checkbox_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
-        checkbox_frame.pack(fill="x", pady=(0, 15))
-        
-        installation_checkbox = ctk.CTkCheckBox(
-            checkbox_frame,
-            text="I understand the installation is complete",
-            variable=self.installation_understood,
-            font=ctk.CTkFont(size=12, weight="bold")
-        )
-        installation_checkbox.pack()
-        
-        # Button frame
-        button_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
-        button_frame.pack(fill="x")
-        
-        def close_dialog():
-            if self.installation_understood.get():
-                dialog.destroy()
+            content,
+            text="Installation complete" if xovi_ok else "Installed, but XOVI is not running",
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=("#1e7e34", "#5cd65c") if xovi_ok else ("#b35900", "#ffa94d"),
+        ).pack(anchor="w", pady=(0, 12))
+
+        rows = [
+            ("XOVI running now", result.get("xovi_active")),
+            ("AppLoad loaded (sidebar entry)", result.get("appload_loaded")),
+            ("XOVI starts after a reboot", result.get("autostart")),
+            ("Triple-press power button", result.get("tripletap")),
+        ]
+        table = ctk.CTkFrame(content)
+        table.pack(fill="x", pady=(0, 14))
+        for row, (label, value) in enumerate(rows):
+            mark, color = {True: ("✔ yes", ("#1e7e34", "#5cd65c")),
+                           False: ("✖ failed", ("#c0392b", "#ff6b6b")),
+                           None: ("– not selected", "gray")}[value]
+            ctk.CTkLabel(table, text=label, anchor="w").grid(
+                row=row, column=0, sticky="w", padx=(14, 20), pady=4)
+            ctk.CTkLabel(table, text=mark, text_color=color, anchor="w").grid(
+                row=row, column=1, sticky="w", padx=(0, 14), pady=4)
+
+        if xovi_ok:
+            steps = ("On the tablet, open the left sidebar: AppLoad is listed there,\n"
+                     "and KOReader opens from AppLoad.")
+            if result.get("autostart"):
+                steps += ("\n\nAfter a reMarkable OS update, run this installer again: "
+                          "updates replace the system files that start XOVI at boot.")
+            elif result.get("tripletap"):
+                steps += "\n\nAfter a reboot, triple-press the power button to start XOVI."
             else:
-                # Flash the checkbox to draw attention
-                installation_checkbox.configure(text_color="#ff4444")
-                self.root.after(500, lambda: installation_checkbox.configure(text_color=("gray10", "gray90")))
-        
-        def manual_reboot():
-            if not self.installation_understood.get():
-                # Flash the checkbox to draw attention
-                installation_checkbox.configure(text_color="#ff4444")
-                self.root.after(500, lambda: installation_checkbox.configure(text_color=("gray10", "gray90")))
-                return
-            
-            # Close dialog and initiate manual reboot
-            dialog.destroy()
-            self._perform_automatic_reboot()
-        
-        # Button container for side-by-side layout
-        buttons_container = ctk.CTkFrame(button_frame, fg_color="transparent")
-        buttons_container.pack(expand=True)
-        
-        # Continue button
-        continue_button = ctk.CTkButton(
-            buttons_container,
-            text="✅ Continue - Device Ready",
-            command=close_dialog,
-            width=220,
-            height=45,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#28a745",
-            hover_color="#218838"
-        )
-        continue_button.pack(side="left", padx=(0, 10))
-        
-        # Manual reboot button (for if needed)
-        reboot_button = ctk.CTkButton(
-            buttons_container,
-            text="🔄 Hard Reboot (If Stuck)",
-            command=manual_reboot,
-            width=180,
-            height=45,
-            font=ctk.CTkFont(size=12, weight="bold"),
-            fg_color="#dc3545",
-            hover_color="#c82333"
-        )
-        reboot_button.pack(side="left", padx=(10, 0))
-        
-        # Log the installation completion
-        self.logger.info("Installation complete popup displayed - user can continue normally")
-    
+                steps += ("\n\nXOVI stops when the tablet reboots. Start it again with:\n"
+                          "ssh root@<tablet> /home/root/xovi/start")
+        else:
+            steps = ("The files are installed, but XOVI is not running. If it crashed the\n"
+                     "reMarkable UI, the stock UI was restored and the reason is in the log\n"
+                     "below and in /home/root/xovi/freemarkable/fallback.log on the tablet.\n"
+                     "This usually means an extension does not support this OS version yet.")
+        ctk.CTkLabel(content, text=steps, justify="left", anchor="w",
+                     wraplength=500).pack(fill="x", pady=(0, 16))
+
+        ctk.CTkButton(content, text="Close", width=120, command=dialog.destroy).pack(anchor="e")
+        self.logger.info("Installation result dialog displayed")
+
     def _perform_automatic_reboot(self) -> None:
         """Perform automatic hard reboot of the device."""
         if not self.device or not self.device.is_connected():
@@ -1912,18 +1759,7 @@ class MainWindow:
         # Show immediate feedback to user
         reboot_dialog = ctk.CTkToplevel(self.root)
         reboot_dialog.title("Automatic Hard Reboot In Progress")
-        reboot_dialog.geometry("450x250")
-        reboot_dialog.resizable(False, False)
-        
-        # Center the dialog
-        reboot_dialog.update_idletasks()
-        x = (reboot_dialog.winfo_screenwidth() // 2) - (450 // 2)
-        y = (reboot_dialog.winfo_screenheight() // 2) - (250 // 2)
-        reboot_dialog.geometry(f"450x250+{x}+{y}")
-        
-        # Make it modal
-        reboot_dialog.transient(self.root)
-        reboot_dialog.grab_set()
+        setup_dialog(reboot_dialog, self.root, 450, 250, resizable=True)
         
         content_frame = ctk.CTkFrame(reboot_dialog)
         content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -2009,18 +1845,7 @@ class MainWindow:
         """Open help dialog."""
         help_dialog = ctk.CTkToplevel(self.root)
         help_dialog.title("Help & Documentation")
-        help_dialog.geometry("600x500")
-        help_dialog.resizable(True, True)
-        
-        # Center the dialog
-        help_dialog.update_idletasks()
-        x = (help_dialog.winfo_screenwidth() // 2) - (600 // 2)
-        y = (help_dialog.winfo_screenheight() // 2) - (500 // 2)
-        help_dialog.geometry(f"600x500+{x}+{y}")
-        
-        # Make it modal
-        help_dialog.transient(self.root)
-        help_dialog.grab_set()
+        setup_dialog(help_dialog, self.root, 600, 500, resizable=True)
         
         # Create help content
         content_frame = ctk.CTkFrame(help_dialog)
@@ -2103,8 +1928,8 @@ SUPPORT:
             self._update_status(f"{operation_name} completed successfully")
             self.progress_panel.complete_operation(True, f"{operation_name} completed successfully")
             
-            # Show critical hard reboot popup for successful installations
-            self._show_hard_reboot_popup()
+            if operation_name.lower().endswith("installation"):
+                self._show_hard_reboot_popup()
             
             # Reset app state after successful installation
             self._reset_app_state()
@@ -2132,68 +1957,21 @@ SUPPORT:
         
         def run_uninstall():
             try:
-                from ..services.network_service import get_network_service
-                network_service = get_network_service()
+                from ..services.installation_service import get_installation_service
                 
                 self.root.after(0, lambda: self.progress_panel.start_operation("Uninstallation"))
                 
-                # Execute uninstall commands - EXACT copy of Bash script logic
-                result = network_service.execute_command("""
-                    echo 'Starting complete KOReader/XOVI removal...'
-                    
-                    # CRITICAL: Do NOT stop XOVI services during uninstall
-                    # The original working script never stops XOVI during uninstall
-                    # ./stop is ONLY used in the restore script, not during live operations
-                    echo 'Skipping XOVI stop to preserve USB ethernet connectivity'
-                    
-                    # Remove XOVI completely
-                    if [[ -d /home/root/xovi ]]; then
-                        rm -rf /home/root/xovi 2>/dev/null || true
-                        echo 'XOVI directory removed'
-                    fi
-                    
-                    # Remove shims
-                    if [[ -d /home/root/shims ]]; then
-                        rm -rf /home/root/shims 2>/dev/null || true
-                        echo 'Shims directory removed'
-                    fi
-                    
-                    # Remove xovi-tripletap completely
-                    systemctl stop xovi-tripletap 2>/dev/null || true
-                    systemctl disable xovi-tripletap 2>/dev/null || true
-                    rm -f /etc/systemd/system/xovi-tripletap.service 2>/dev/null || true
-                    if [[ -d /home/root/xovi-tripletap ]]; then
-                        rm -rf /home/root/xovi-tripletap 2>/dev/null || true
-                        echo 'xovi-tripletap directory and service removed'
-                    fi
-                    systemctl daemon-reload 2>/dev/null || true
-                    
-                    # Remove any leftover files
-                    rm -f /home/root/xovi.so 2>/dev/null || true
-                    rm -f /home/root/xovi-arm32.so 2>/dev/null || true
-                    rm -f /home/root/install-xovi-for-rm 2>/dev/null || true
-                    rm -f /home/root/koreader-remarkable.zip 2>/dev/null || true
-                    rm -f /home/root/extensions-arm32-*.zip 2>/dev/null || true
-                    rm -f /home/root/qt-resource-rebuilder.so 2>/dev/null || true
-                    rm -f /home/root/appload.so 2>/dev/null || true
-                    rm -f /home/root/qtfb-shim*.so 2>/dev/null || true
-                    
-                    # Remove any KOReader directories that might exist
-                    rm -rf /home/root/koreader 2>/dev/null || true
-                    
-                    # Restart UI to ensure clean state
-                    systemctl restart xochitl
-                    
-                    echo 'Complete uninstall finished!'
-                    echo 'All KOReader and XOVI components have been permanently removed.'
-                """, timeout=120)  # Longer timeout for comprehensive uninstall
-                
-                success = result.success
+                installation_service = get_installation_service()
+                installation_service.set_output_callback(
+                    lambda m: self.root.after(0, lambda msg=str(m): self.logger.info(msg)))
+                result_ok = installation_service.uninstall()
+
+                success = result_ok
                 
                 if success:
-                    completion_msg = "Complete uninstall successful! All XOVI components removed."
+                    completion_msg = "Uninstall"
                 else:
-                    completion_msg = f"Uninstall failed: {result.stderr}"
+                    completion_msg = "Uninstall (see the log for details)"
                 
                 self.root.after(0, lambda: self._installation_complete(success, completion_msg))
                 
@@ -2207,18 +1985,7 @@ SUPPORT:
         """Show dialog to select a backup for restore/delete operation."""
         dialog = ctk.CTkToplevel(self.root)
         dialog.title(f"Select Backup to {operation.title()}")
-        dialog.geometry("500x400")
-        dialog.resizable(True, True)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (500 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (400 // 2)
-        dialog.geometry(f"500x400+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self.root)
-        dialog.grab_set()
+        setup_dialog(dialog, self.root, 500, 400, resizable=True)
         
         content_frame = ctk.CTkFrame(dialog)
         content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -2277,18 +2044,7 @@ SUPPORT:
         """Show dialog with list of all backups."""
         dialog = ctk.CTkToplevel(self.root)
         dialog.title("Available Backups")
-        dialog.geometry("600x400")
-        dialog.resizable(True, True)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (600 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (400 // 2)
-        dialog.geometry(f"600x400+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self.root)
-        dialog.grab_set()
+        setup_dialog(dialog, self.root, 600, 400, resizable=True)
         
         content_frame = ctk.CTkFrame(dialog)
         content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -2386,18 +2142,7 @@ SUPPORT:
         def show_prune_confirmation():
             dialog = ctk.CTkToplevel(self.root)
             dialog.title("Confirm Backup Pruning")
-            dialog.geometry("450x300")
-            dialog.resizable(False, False)
-            
-            # Center the dialog
-            dialog.update_idletasks()
-            x = (dialog.winfo_screenwidth() // 2) - (450 // 2)
-            y = (dialog.winfo_screenheight() // 2) - (300 // 2)
-            dialog.geometry(f"450x300+{x}+{y}")
-            
-            # Make it modal
-            dialog.transient(self.root)
-            dialog.grab_set()
+            setup_dialog(dialog, self.root, 450, 300, resizable=True)
             
             content_frame = ctk.CTkFrame(dialog)
             content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -2406,7 +2151,7 @@ SUPPORT:
                 content_frame,
                 text="Prune Old Backups",
                 font=ctk.CTkFont(size=16, weight="bold"),
-                text_color="orange"
+                text_color=("#b35900", "#ffa94d")
             )
             title_label.pack(pady=(0, 15))
             
@@ -2717,7 +2462,7 @@ SUPPORT:
             prereq_frame,
             text="⚠️ Prerequisites",
             font=ctk.CTkFont(size=14, weight="bold"),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         ).pack(anchor="w", padx=15, pady=(15, 5))
         
         prereq_text = "• XOVI and AppLoad must already be installed on your device\n• Device must be connected via USB or WiFi\n• Custom packages must be valid ZIP files containing applications"
@@ -2784,7 +2529,7 @@ SUPPORT:
             builtin_info_frame,
             text="ℹ️ About Pre-Built Packages",
             font=ctk.CTkFont(size=12, weight="bold"),
-            text_color="blue"
+            text_color=("#1a5fb4", "#78aeed")
         ).pack(anchor="w", padx=15, pady=(10, 5))
         
         builtin_info_text = "• KOReader: Advanced PDF/EPUB reader with extensive features\n• rm-literm: Terminal emulator specifically built for reMarkable devices\n• These packages are tested and optimized for your device"
@@ -3099,18 +2844,7 @@ SUPPORT:
         """Show comprehensive help about package requirements."""
         help_dialog = ctk.CTkToplevel(self.root)
         help_dialog.title("Custom Package Requirements")
-        help_dialog.geometry("700x600")
-        help_dialog.resizable(True, True)
-        
-        # Center the dialog
-        help_dialog.update_idletasks()
-        x = (help_dialog.winfo_screenwidth() // 2) - (700 // 2)
-        y = (help_dialog.winfo_screenheight() // 2) - (600 // 2)
-        help_dialog.geometry(f"700x600+{x}+{y}")
-        
-        # Make it modal
-        help_dialog.transient(self.root)
-        help_dialog.grab_set()
+        setup_dialog(help_dialog, self.root, 700, 600, resizable=True)
         
         # Create help content
         content_frame = ctk.CTkFrame(help_dialog)
@@ -3293,7 +3027,7 @@ For technical support and examples, visit the freeMarkable GitHub repository.
                                 echo "   Type: Python Application"
                             elif [ -f "$app_dir/run.sh" ] || [ -f "$app_dir/start.sh" ]; then
                                 echo "   Type: Shell Script Application"
-                            elif find "$app_dir" -name "*.so" -o -name "*.bin" | head -1 | grep -q .; then
+                            elif find "$app_dir" -name "*.so" -o -name "*.bin" | head -n 1 | grep -q .; then
                                 echo "   Type: Native Binary Application"
                             else
                                 echo "   Type: Unknown"
@@ -3326,18 +3060,7 @@ For technical support and examples, visit the freeMarkable GitHub repository.
         """Show dialog with installed package information."""
         dialog = ctk.CTkToplevel(self.root)
         dialog.title("Installed Applications")
-        dialog.geometry("600x500")
-        dialog.resizable(True, True)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (600 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (500 // 2)
-        dialog.geometry(f"600x500+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self.root)
-        dialog.grab_set()
+        setup_dialog(dialog, self.root, 600, 500, resizable=True)
         
         content_frame = ctk.CTkFrame(dialog)
         content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -3400,18 +3123,7 @@ For technical support and examples, visit the freeMarkable GitHub repository.
         """Show dialog to select package for removal."""
         dialog = ctk.CTkToplevel(self.root)
         dialog.title("Remove Package")
-        dialog.geometry("400x300")
-        dialog.resizable(False, False)
-        
-        # Center the dialog
-        dialog.update_idletasks()
-        x = (dialog.winfo_screenwidth() // 2) - (400 // 2)
-        y = (dialog.winfo_screenheight() // 2) - (300 // 2)
-        dialog.geometry(f"400x300+{x}+{y}")
-        
-        # Make it modal
-        dialog.transient(self.root)
-        dialog.grab_set()
+        setup_dialog(dialog, self.root, 400, 300, resizable=True)
         
         content_frame = ctk.CTkFrame(dialog)
         content_frame.pack(fill="both", expand=True, padx=20, pady=20)
@@ -3420,7 +3132,7 @@ For technical support and examples, visit the freeMarkable GitHub repository.
             content_frame,
             text="🗑️ Remove Package",
             font=ctk.CTkFont(size=16, weight="bold"),
-            text_color="red"
+            text_color=("#c0392b", "#ff6b6b")
         )
         title_label.pack(pady=(0, 15))
         
@@ -3447,7 +3159,7 @@ For technical support and examples, visit the freeMarkable GitHub repository.
             content_frame,
             text="⚠️ This action cannot be undone!",
             font=ctk.CTkFont(size=11),
-            text_color="orange"
+            text_color=("#b35900", "#ffa94d")
         )
         warning_label.pack(pady=(15, 10))
         
